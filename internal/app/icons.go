@@ -1,6 +1,9 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 const iconSVGHead = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">`
 const iconSVGFoot = `</svg>`
@@ -31,14 +34,21 @@ var (
 )
 
 // appMark is the product mark: a mono graphite rounded tile with two crisp bars.
-func appMark(c *ui.Context, p palette, size float32) ui.Element {
-	mark := ui.Box(c).Size(size, size).Radius(size * 0.26).Background(p.Accent).Clip()
-	mark.Children(func() {
-		bar := max(size*0.12, 2)
-		ui.Box(c).Size(size*0.48, bar).Radius(bar / 2).Background(p.OnAccent).
-			Absolute().Top(size * 0.31).Left(size * 0.26)
-		ui.Box(c).Size(size*0.30, bar).Radius(bar / 2).Background(p.OnAccent).
-			Absolute().Top(size * 0.56).Left(size * 0.26)
+func appMark(size float32) ui.Element {
+	bar := max(size*0.12, 2)
+	return ui.Box().Style(
+		s.Width(size), s.Height(size),
+		s.Radius(size*0.26), s.Background(mono.Accent), s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(size*0.48), s.Height(bar),
+			s.Radius(bar/2), s.Background(mono.OnAccent),
+			s.Position(s.Absolute), s.Top(size*0.31), s.Left(size*0.26),
+		)
+		ui.Box().Style(
+			s.Width(size*0.30), s.Height(bar),
+			s.Radius(bar/2), s.Background(mono.OnAccent),
+			s.Position(s.Absolute), s.Top(size*0.56), s.Left(size*0.26),
+		)
 	})
-	return mark
 }

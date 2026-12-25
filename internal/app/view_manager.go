@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"quick-input/internal/store"
@@ -12,205 +13,287 @@ import (
 
 // ManagerView builds the 3-pane workbench following ui-design-mono v0.4.0:
 // rounded, enclosed sidebar and main workspace separated by 8px canvas gutter.
-func (a *App) ManagerView(c *ui.Context) {
-	_, p := useTheme(c)
+func (a *App) ManagerView() {
+	installTheme(ui.Current())
 
-	if a.lib.page == pageList && a.lib.confirm == nil {
-		if c.Shortcut(ui.Ctrl, ui.KeyN) || c.Shortcut(ui.Cmd, ui.KeyN) {
+	shortcutActive := func() bool {
+		return a.lib.page.Peek() == pageList && !a.lib.confirmOpen.Peek()
+	}
+	ui.Shortcut(ui.Ctrl, ui.KeyN, func() {
+		if shortcutActive() {
 			a.requestDiscardEditor(func() { a.openEditor(nil) })
 		}
-		if c.Shortcut(ui.Ctrl, ui.KeyF) || c.Shortcut(ui.Cmd, ui.KeyF) {
-			a.lib.searchHandle.Focus(c)
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
+		if shortcutActive() {
+			a.requestDiscardEditor(func() { a.openEditor(nil) })
 		}
-		if a.editor == nil && (c.Shortcut(ui.Ctrl, ui.KeyE) || c.Shortcut(ui.Cmd, ui.KeyE)) {
-			if sn, ok := a.snippetByID(a.lib.selectedID); ok {
+	})
+	ui.Shortcut(ui.Ctrl, ui.KeyF, func() {
+		if shortcutActive() {
+			a.lib.searchEl.Focus()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		if shortcutActive() {
+			a.lib.searchEl.Focus()
+		}
+	})
+	ui.Shortcut(ui.Ctrl, ui.KeyE, func() {
+		if shortcutActive() && a.editor.Peek() == nil {
+			if sn, ok := a.snippetByID(a.lib.selectedID.Peek()); ok {
 				a.openEditor(&sn)
 			}
 		}
-		if c.Shortcut(ui.Ctrl, ui.KeyB) || c.Shortcut(ui.Cmd, ui.KeyB) {
-			a.lib.sidebarHidden = !a.lib.sidebarHidden
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyE, func() {
+		if shortcutActive() && a.editor.Peek() == nil {
+			if sn, ok := a.snippetByID(a.lib.selectedID.Peek()); ok {
+				a.openEditor(&sn)
+			}
 		}
-	}
+	})
+	ui.Shortcut(ui.Ctrl, ui.KeyB, func() {
+		if shortcutActive() {
+			a.lib.sidebarHidden.Set(!a.lib.sidebarHidden.Peek())
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if shortcutActive() {
+			a.lib.sidebarHidden.Set(!a.lib.sidebarHidden.Peek())
+		}
+	})
 
-	ui.Row(c).Fill().Padding(8).Gap(8).Background(p.Canvas).Children(func() {
-		if a.lib.page == pageSettings {
-			a.sidebar(c, p)
-			ui.Column(c).Grow(1).FillHeight().Radius(radiusCard).
-				Background(p.Elevated).Border(1, p.BorderSubtle).Clip().
-				Children(func() {
-					a.settingsView(c, p)
-				})
-		} else if a.lib.sidebarHidden {
-			ui.Split(c, &a.lib.splitList, func() {
-				a.libraryPane(c, p)
+	ui.Row().Style(styleFill, s.Padding(8), s.Gap(8), s.Background(mono.Canvas)).Children(func() {
+		ui.Show(func() bool { return a.lib.page.Get() == pageSettings }, func() {
+			a.sidebar(true)
+			ui.Column().Style(s.Grow(1), s.Height(s.Fill), styleEnclosedCard).Children(func() {
+				a.settingsView()
+			})
+		}, func() {
+			ui.Split(a.lib.splitNav, func() {
+				a.sidebar(false)
 			}, func() {
-				a.inspectorPane(c, p)
-			}).Fill().Radius(radiusCard).Background(p.Elevated).
-				Border(1, p.BorderSubtle).Clip()
-		} else {
-			ui.Split(c, &a.lib.splitNav, func() {
-				a.sidebar(c, p)
-			}, func() {
-				ui.Row(c).Fill().Padding(0, 0, 0, 8).Children(func() {
-					ui.Split(c, &a.lib.splitList, func() {
-						a.libraryPane(c, p)
+				ui.Row().Style(
+					styleFill,
+					s.Dynamic(func() s.Attr {
+						if a.lib.sidebarHidden.Get() {
+							return s.Padding(0)
+						}
+						return s.Padding(0, 0, 0, 8)
+					}),
+				).Children(func() {
+					ui.Split(a.lib.splitList, func() {
+						a.libraryPane()
 					}, func() {
-						a.inspectorPane(c, p)
-					}).Fill().Radius(radiusCard).Background(p.Elevated).
-						Border(1, p.BorderSubtle).Clip()
+						a.inspectorPane()
+					}).Style(styleFill, styleEnclosedCard)
 				})
-			}).Fill()
-		}
-		a.confirmDialog(c)
+			}).Collapsed(a.lib.sidebarHidden).Style(styleFill)
+		})
+		a.confirmDialog()
 	})
 }
 
-func (a *App) sidebar(c *ui.Context, p palette) {
-	var side ui.Element
-	if a.lib.page == pageSettings {
-		side = ui.Column(c).Width(224).FillHeight()
+func (a *App) sidebar(fixed bool) {
+	base := s.Of(
+		s.Radius(radiusCard), s.Background(mono.Panel),
+		s.BorderWidth(1), s.BorderColor(mono.BorderSubtle), s.Overflow(s.Clip),
+	)
+	size := styleFill
+	if fixed {
+		size = s.Of(s.Width(224), s.Height(s.Fill))
 	} else {
-		side = ui.Column(c).Fill().MinWidth(172)
+		size = s.Of(styleFill, s.MinWidth(172))
 	}
-	side.Radius(radiusCard).Background(p.Panel).Border(1, p.BorderSubtle).Clip()
-	side.Children(func() {
-		ui.Row(c).Height(40).Padding(0, 12).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-			appMark(c, p, 20)
-			ui.Text(c, "Quick Input").FontSize(14).Bold().TextColor(p.Text).SingleLine().Grow(1)
+	ui.Column().Style(size, base).Children(func() {
+		ui.Row().Style(
+			s.Height(40), s.Padding(0, 12), s.Gap(8), styleRowCenter, styleBorderBottom,
+		).Children(func() {
+			appMark(20)
+			ui.Text("Quick Input").Style(
+				s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(mono.Text),
+				s.SingleLine(true), s.Grow(1),
+			)
 		})
 
-		ui.Scroll(c).Grow(1).Padding(8, 8).Gap(2).Children(func() {
-			a.sidebarGroup(c, p, nil, "全部", scopeAll, len(a.snippets))
-			a.sidebarGroup(c, p, nil, "未分组", scopeUngrouped, a.ungroupedCount)
-
-			ui.Box(c).Height(12)
-			sectionHeader(c, p, "分组", "新建分组", func() { a.startAdding("group") })
-			if a.lib.addingKind == "group" {
-				a.sidebarInput(c, p, &a.lib.addingValue, "分组名称",
-					func(v string) error { return a.saveGroup(0, v) },
-					func() { a.lib.addingKind, a.lib.addingValue = "", "" })
-			}
-			if len(a.groups) > 0 {
-				a.lib.groupList.Key = func(i int) any { return a.groups[i].ID }
-				a.lib.groupList.Label = func(i int) string { return a.groups[i].Name }
-				a.lib.groupList.Reorder = a.reorderGroups
-				ui.List(c, &a.lib.groupList, len(a.groups), func(i int) {
-					g := a.groups[i]
-					a.sidebarGroup(c, p, &g, g.Name, scopeGroup, a.groupCounts[g.ID])
-				}).Height(float32(len(a.groups) * 34)).Gap(2)
-			}
-
-			ui.Box(c).Height(12)
-			sectionHeader(c, p, "标签", "新建标签", func() { a.startAdding("tag") })
-			if a.lib.addingKind == "tag" {
-				a.sidebarInput(c, p, &a.lib.addingValue, "标签名称",
-					func(v string) error { return a.saveTag(0, v) },
-					func() { a.lib.addingKind, a.lib.addingValue = "", "" })
-			}
-			if len(a.tags) == 0 {
-				ui.Text(c, "暂无标签").FontSize(12).TextColor(p.TextMuted).Padding(4, 8)
-			}
-			for _, tag := range a.tags {
-				tag := tag
-				a.sidebarTag(c, p, tag, a.tagCounts[tag.ID])
-			}
-		})
-
-		ui.Row(c).Height(44).Padding(0, 8).Gap(4).AlignItems(ui.Center).
-			BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).Children(func() {
-			settingsBtn := ui.Button(c, "").Grow(1).Height(32).
-				Padding(0, 8).Gap(8).Radius(radiusCtrl).Justify(ui.Start).AlignItems(ui.Center).
-				Background(ui.Transparent).Border(0, ui.Transparent)
-			switch {
-			case a.lib.page == pageSettings:
-				settingsBtn.Background(p.AccentSoft)
-			case settingsBtn.Hovered():
-				settingsBtn.Background(p.Hover)
-			}
-			settingsBtn.Children(func() {
-				col := p.TextSecondary
-				if a.lib.page == pageSettings {
-					col = p.AccentText
-				}
-				ui.Icon(c, iconSettings).FontSize(15).TextColor(col)
-				ui.Text(c, "设置").FontSize(13.5).TextColor(col).SingleLine()
+		ui.ScrollView().Style(s.Grow(1), s.Padding(8, 8), s.Gap(2)).Children(func() {
+			a.sidebarGroup(store.Group{}, false, "全部", scopeAll, func() int {
+				_ = a.dataVer.Get()
+				return len(a.snippets)
 			})
-			if settingsBtn.Clicked() {
-				if a.lib.page == pageSettings {
-					a.lib.page = pageList
-					a.lib.err = ""
+			a.sidebarGroup(store.Group{}, false, "未分组", scopeUngrouped, func() int {
+				_ = a.dataVer.Get()
+				return a.ungroupedCount
+			})
+
+			ui.Box().Style(s.Height(12))
+			sectionHeader("分组", "新建分组", func() { a.startAdding("group") })
+			ui.Show(func() bool { return a.lib.addingKind.Get() == "group" }, func() {
+				a.sidebarInput(a.lib.addingValue, "分组名称",
+					func(v string) error { return a.saveGroup(0, v) },
+					func() {
+						a.lib.addingKind.Set("")
+						a.lib.addingValue.Set("")
+					})
+			})
+			ui.Show(func() bool {
+				_ = a.dataVer.Get()
+				return len(a.groups) > 0
+			}, func() {
+				ui.List(func() []store.Group {
+					_ = a.dataVer.Get()
+					return a.groups
+				}, func(g store.Group) int64 { return g.ID }, func(g store.Group, _ ui.ListRow) {
+					a.sidebarGroup(g, true, g.Name, scopeGroup, func() int {
+						_ = a.dataVer.Get()
+						return a.groupCounts[g.ID]
+					})
+				}).RowLabel(func(g store.Group) string { return g.Name }).
+					RowStyle(s.Of(s.Background(s.Transparent), s.Padding(0))).
+					Reorder(a.reorderGroups).
+					Style(
+						s.Height(func() s.Length {
+							_ = a.dataVer.Get()
+							return s.Px(float32(len(a.groups) * 34))
+						}),
+						s.Gap(2),
+					)
+			})
+
+			ui.Box().Style(s.Height(12))
+			sectionHeader("标签", "新建标签", func() { a.startAdding("tag") })
+			ui.Show(func() bool { return a.lib.addingKind.Get() == "tag" }, func() {
+				a.sidebarInput(a.lib.addingValue, "标签名称",
+					func(v string) error { return a.saveTag(0, v) },
+					func() {
+						a.lib.addingKind.Set("")
+						a.lib.addingValue.Set("")
+					})
+			})
+			ui.Show(func() bool {
+				_ = a.dataVer.Get()
+				return len(a.tags) == 0
+			}, func() {
+				ui.Text("暂无标签").Style(s.FontSize(12), s.TextColor(mono.TextMuted), s.Padding(4, 8))
+			})
+			ui.For(func() []store.Tag {
+				_ = a.dataVer.Get()
+				return a.tags
+			}, func(t store.Tag) int64 { return t.ID }, func(tag store.Tag) {
+				a.sidebarTag(tag, func() int {
+					_ = a.dataVer.Get()
+					return a.tagCounts[tag.ID]
+				})
+			})
+		})
+
+		ui.Row().Style(
+			s.Height(44), s.Padding(0, 8), s.Gap(4), styleRowCenter, styleBorderTop,
+		).Children(func() {
+			inSettings := func() bool { return a.lib.page.Get() == pageSettings }
+			ui.Button("").Style(
+				s.Grow(1), s.Height(32), s.Padding(0, 8), s.Gap(8), s.Radius(radiusCtrl),
+				s.Justify(s.Start), styleRowCenter, s.BorderWidth(0),
+				s.Dynamic(func() s.Attr {
+					if inSettings() {
+						return s.Background(mono.AccentSoft)
+					}
+					return s.Background(s.Transparent)
+				}),
+				s.Hover(s.Background(mono.Hover)),
+			).OnClick(func() {
+				if a.lib.page.Peek() == pageSettings {
+					a.lib.page.Set(pageList)
+					a.lib.err.Set("")
 				} else {
 					a.ShowSettings()
 				}
-			}
-			if iconButton(c, p, iconPanel, "唤出面板").Clicked() {
-				a.ShowOverlay()
+			}).Children(func() {
+				colorAttr := s.Dynamic(func() s.Attr {
+					if inSettings() {
+						return s.TextColor(mono.AccentText)
+					}
+					return s.TextColor(mono.TextSecondary)
+				})
+				ui.Icon(iconSettings).Style(s.FontSize(15), colorAttr)
+				ui.Text("设置").Style(s.FontSize(13.5), colorAttr, s.SingleLine(true))
+			})
+			iconButton(iconPanel, "唤出面板", a.ShowOverlay)
+		})
+	})
+}
+
+func (a *App) sidebarNavRow(glyph *ui.SVG, label string, active func() bool, count func() int, renaming func() bool, onRenameSave func(string) error, onEdit, onDelete, onClick func()) {
+	hovered := ui.NewSignal(false)
+	ui.Show(renaming, func() {
+		a.sidebarInput(a.lib.renamingValue, "", onRenameSave, func() { a.lib.renamingKind.Set("") })
+	}, func() {
+		ui.Row().Style(
+			s.Height(32), s.Padding(0, 8), s.Gap(8), s.Radius(radiusCtrl), styleRowCenter,
+			s.Dynamic(func() s.Attr {
+				if active() {
+					return s.Background(mono.AccentSoft)
+				}
+				return s.Background(s.Transparent)
+			}),
+			s.Hover(s.Background(mono.Hover)),
+		).OnHover(func(in bool) {
+			hovered.Set(in)
+		}).OnClick(onClick).Children(func() {
+			colorAttr := s.Dynamic(func() s.Attr {
+				if active() {
+					return s.TextColor(mono.AccentText)
+				}
+				return s.TextColor(mono.TextSecondary)
+			})
+			ui.Icon(glyph).Style(s.FontSize(15), colorAttr)
+			ui.Text(label).Style(
+				s.FontSize(13.5), colorAttr, s.SingleLine(true), s.Grow(1),
+				s.Dynamic(func() s.Attr {
+					if active() {
+						return s.FontWeight(s.Bold)
+					}
+					return s.FontWeight(s.Regular)
+				}),
+			)
+			if onEdit != nil {
+				noun := "分组"
+				if glyph == iconTag {
+					noun = "标签"
+				}
+				ui.Show(hovered, func() {
+					iconButton(iconPencil, "重命名"+noun, onEdit).Style(s.Width(22), s.Height(22))
+					iconButton(iconTrash, "删除"+noun, onDelete).Style(s.Width(22), s.Height(22))
+				}, func() {
+					countText(count)
+				})
+			} else {
+				countText(count)
 			}
 		})
 	})
 }
 
-func (a *App) sidebarNavRow(c *ui.Context, p palette, key any, glyph *ui.SVG, label string, active bool, count int, renaming bool, onRenameSave func(string) error, onEdit, onDelete, onClick func()) {
-	row := ui.Row(c).Height(32).Padding(0, 8).Gap(8).Radius(radiusCtrl).AlignItems(ui.Center)
-	if key != nil {
-		row.Key(key)
-	}
-	hovered := row.Hovered()
-	switch {
-	case active:
-		row.Background(p.AccentSoft)
-	case hovered:
-		row.Background(p.Hover)
-	}
-	if renaming {
-		a.sidebarInput(c, p, &a.lib.renamingValue, "", onRenameSave, func() { a.lib.renamingKind = "" })
-		return
-	}
-	row.Children(func() {
-		col := p.TextSecondary
-		if active {
-			col = p.AccentText
-		}
-		ui.Icon(c, glyph).FontSize(15).TextColor(col)
-		txt := ui.Text(c, label).FontSize(13.5).TextColor(col).SingleLine().Grow(1)
-		if active {
-			txt.Bold()
-		}
-		if onEdit != nil && hovered {
-			noun := "分组"
-			if glyph == iconTag {
-				noun = "标签"
-			}
-			if iconButton(c, p, iconPencil, "重命名"+noun).Size(22, 22).Clicked() {
-				onEdit()
-			}
-			if iconButton(c, p, iconTrash, "删除"+noun).Size(22, 22).Clicked() {
-				onDelete()
-			}
-		} else {
-			countText(c, p, count)
-		}
-	})
-	if row.Clicked() {
-		onClick()
-	}
-}
-
-func (a *App) sidebarGroup(c *ui.Context, p palette, group *store.Group, label, scope string, count int) {
+func (a *App) sidebarGroup(group store.Group, hasGroup bool, label, scope string, count func() int) {
 	glyph := iconInbox
-	var key any
-	active := a.lib.page == pageList && a.lib.filter.Scope == scope
-	renaming := false
+	active := func() bool { return a.lib.page.Get() == pageList && a.lib.scope.Get() == scope }
+	renaming := func() bool { return false }
 	var onRenameSave func(string) error
 	var onEdit, onDelete func()
-	if group != nil {
-		g := *group
+	if hasGroup {
+		g := group
 		glyph = iconFolder
-		key = g.ID
-		active = a.lib.page == pageList && a.lib.filter.Scope == scopeGroup &&
-			a.lib.filter.GroupID != nil && *a.lib.filter.GroupID == g.ID
-		renaming = a.lib.renamingKind == "group" && a.lib.renamingID == g.ID
+		active = func() bool {
+			if a.lib.page.Get() != pageList || a.lib.scope.Get() != scopeGroup {
+				return false
+			}
+			gid := a.lib.groupID.Get()
+			return gid != nil && *gid == g.ID
+		}
+		renaming = func() bool {
+			return a.lib.renamingKind.Get() == "group" && a.lib.renamingID.Get() == g.ID
+		}
 		onRenameSave = func(v string) error { return a.saveGroup(g.ID, v) }
 		onEdit = func() { a.startRenaming("group", g.ID, g.Name) }
 		onDelete = func() {
@@ -218,21 +301,26 @@ func (a *App) sidebarGroup(c *ui.Context, p palette, group *store.Group, label, 
 				func() { a.report(a.deleteGroup(g.ID)) })
 		}
 	}
-	a.sidebarNavRow(c, p, key, glyph, label, active, count, renaming, onRenameSave, onEdit, onDelete, func() {
-		a.lib.page = pageList
-		a.lib.filter.Scope = scope
-		a.lib.filter.GroupID = nil
-		if group != nil {
+	a.sidebarNavRow(glyph, label, active, count, renaming, onRenameSave, onEdit, onDelete, func() {
+		a.lib.page.Set(pageList)
+		a.lib.scope.Set(scope)
+		if hasGroup {
 			gid := group.ID
-			a.lib.filter.GroupID = &gid
+			a.lib.groupID.Set(&gid)
+		} else {
+			a.lib.groupID.Set(nil)
 		}
 	})
 }
 
-func (a *App) sidebarTag(c *ui.Context, p palette, tag store.Tag, count int) {
-	active := a.lib.page == pageList && slices.Contains(a.lib.filter.TagIDs, tag.ID)
-	renaming := a.lib.renamingKind == "tag" && a.lib.renamingID == tag.ID
-	a.sidebarNavRow(c, p, tag.ID, iconTag, tag.Name, active, count, renaming,
+func (a *App) sidebarTag(tag store.Tag, count func() int) {
+	active := func() bool {
+		return a.lib.page.Get() == pageList && slices.Contains(a.lib.tagIDs.Get(), tag.ID)
+	}
+	renaming := func() bool {
+		return a.lib.renamingKind.Get() == "tag" && a.lib.renamingID.Get() == tag.ID
+	}
+	a.sidebarNavRow(iconTag, tag.Name, active, count, renaming,
 		func(v string) error { return a.saveTag(tag.ID, v) },
 		func() { a.startRenaming("tag", tag.ID, tag.Name) },
 		func() {
@@ -240,53 +328,63 @@ func (a *App) sidebarTag(c *ui.Context, p palette, tag store.Tag, count int) {
 				func() { a.report(a.deleteTag(tag.ID)) })
 		},
 		func() {
-			a.lib.page = pageList
-			a.lib.filter.TagIDs = toggleID(a.lib.filter.TagIDs, tag.ID)
+			a.lib.page.Set(pageList)
+			a.lib.tagIDs.Set(toggleID(slices.Clone(a.lib.tagIDs.Peek()), tag.ID))
 		},
 	)
 }
 
 func (a *App) startAdding(kind string) {
-	a.lib.addingKind, a.lib.addingValue, a.lib.renamingKind = kind, "", ""
+	a.lib.addingKind.Set(kind)
+	a.lib.addingValue.Set("")
+	a.lib.renamingKind.Set("")
 }
 
 func (a *App) startRenaming(kind string, id int64, value string) {
-	a.lib.renamingKind, a.lib.renamingID, a.lib.renamingValue, a.lib.addingKind = kind, id, value, ""
+	a.lib.renamingKind.Set(kind)
+	a.lib.renamingID.Set(id)
+	a.lib.renamingValue.Set(value)
+	a.lib.addingKind.Set("")
 }
 
-func (a *App) sidebarInput(c *ui.Context, p palette, value *string, placeholder string, save func(string) error, cancel func()) {
-	in := ui.TextInput(c, value).AutoFocus().FontSize(13).
-		Placeholder(placeholder).Height(30).Radius(radiusCtrl).
-		Background(p.Elevated).Border(1, p.Focus)
-	in.OnTextKey(func(k ui.TextKey) bool {
-		if k.Key == ui.KeyEscape {
+func (a *App) sidebarInput(value *ui.Signal[string], placeholder string, save func(string) error, cancel func()) {
+	ui.TextInput(value).
+		Placeholder(placeholder).
+		OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEscape {
+				cancel()
+				return true
+			}
+			return false
+		}).
+		OnSubmit(func() {
+			trimmed := strings.TrimSpace(value.Peek())
+			if trimmed == "" {
+				cancel()
+				return
+			}
+			if err := save(trimmed); err != nil {
+				a.lib.err.Set(err.Error())
+				return
+			}
 			cancel()
-			return true
-		}
-		return false
-	})
-	if in.Submitted() {
-		trimmed := strings.TrimSpace(*value)
-		if trimmed == "" {
-			cancel()
-			return
-		}
-		if err := save(trimmed); err != nil {
-			a.lib.err = err.Error()
-			return
-		}
-		cancel()
-		a.lib.err = ""
-	}
+			a.lib.err.Set("")
+		}).
+		Style(
+			s.FontSize(13), s.Height(30), s.Radius(radiusCtrl),
+			s.Background(mono.Elevated), s.BorderWidth(1), s.BorderColor(mono.Focus),
+		).
+		AutoFocus()
 }
 
 func (a *App) currentScopeLabel() string {
-	switch a.lib.filter.Scope {
+	_ = a.dataVer.Get()
+	switch a.lib.scope.Get() {
 	case scopeUngrouped:
 		return "未分组"
 	case scopeGroup:
-		if a.lib.filter.GroupID != nil {
-			if g, ok := a.groupByID(*a.lib.filter.GroupID); ok {
+		if gid := a.lib.groupID.Get(); gid != nil {
+			if g, ok := a.groupByID(*gid); ok {
 				return g.Name
 			}
 		}
@@ -294,202 +392,259 @@ func (a *App) currentScopeLabel() string {
 	return "全部"
 }
 
-func (a *App) libraryPane(c *ui.Context, p palette) {
-	items := a.cachedFilter(&a.lib.cache, a.lib.filter, true)
-	a.lib.list.Key = func(i int) any { return items[i].ID }
-	a.lib.list.Label = func(i int) string { return items[i].Title }
-	a.lib.list.Selection = &a.lib.chosen
-	a.lib.list.Reorder = func(rows []int, to int) { a.reorderSnippets(items, rows, to) }
-
-	if a.lib.chosen.Len() == 1 {
-		chosenID := a.firstChosenID()
-		if a.editor != nil {
-			if chosenID != a.lib.selectedID && a.editor.id != chosenID {
-				if a.editorDirty(a.editor) {
-					// Keep highlight aligned with the dirty draft until the user confirms switching.
-					target := chosenID
-					a.lib.chosen.Clear()
-					if a.editor.id != 0 {
-						a.lib.chosen.Add(a.editor.id)
-					} else if a.lib.selectedID != 0 {
-						a.lib.chosen.Add(a.lib.selectedID)
-					}
-					a.requestDiscardEditor(func() {
-						a.lib.selectedID = target
-						a.lib.chosen.Clear()
-						a.lib.chosen.Add(target)
-						a.editor = nil
-					})
-				} else {
-					a.lib.selectedID = chosenID
-					a.editor = nil
-				}
-			}
-		} else {
-			a.lib.selectedID = chosenID
+func (a *App) libraryPane() {
+	// Keep dirty editor protected when the user clicks another row in the list.
+	ui.Watch(func() int64 {
+		if a.lib.chosen.Len() != 1 {
+			return 0
 		}
-	}
-
-	ui.Column(c).Fill().Background(p.Elevated).Children(func() {
-		ui.Row(c).Height(40).Padding(0, 10).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-			toggleLabel := "收起侧栏"
-			if a.lib.sidebarHidden {
-				toggleLabel = "展开侧栏"
-			}
-			if iconButton(c, p, iconSidebar, toggleLabel).Size(24, 24).Clicked() {
-				a.lib.sidebarHidden = !a.lib.sidebarHidden
-			}
-			ui.Text(c, a.currentScopeLabel()).FontSize(14).Bold().TextColor(p.Text).SingleLine()
-			countText(c, p, len(items))
-			ui.Spacer(c)
-			// Solid accent budget: keep at most one solid primary button per screen (ui-design-mono 00 §4).
-			var newBtn ui.Element
-			if a.editor == nil {
-				newBtn = primaryButton(c, p, iconPlus, "新建")
-			} else {
-				newBtn = secondaryButton(c, p, iconPlus, "新建")
-			}
-			if newBtn.Clicked() {
-				a.requestDiscardEditor(func() { a.openEditor(nil) })
-			}
-		})
-
-		ui.Row(c).Height(40).Padding(0, 12).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-			ui.Icon(c, iconSearch).FontSize(14).TextColor(p.TextMuted)
-			ui.TextInput(c, &a.lib.filter.Keyword).
-				Placeholder("搜索标题或内容").Grow(1).FontSize(13).
-				Background(ui.Transparent).Border(0, ui.Transparent).
-				Bind(&a.lib.searchHandle)
-			if a.lib.filter.Keyword != "" {
-				if iconButton(c, p, iconClose, "清除搜索").Size(24, 24).Clicked() {
-					a.lib.filter.Keyword = ""
-				}
-			}
-		})
-
-		if len(a.lib.filter.TagIDs) > 0 {
-			a.activeTagStrip(c, p)
+		keys := a.lib.chosen.Keys()
+		if len(keys) == 0 {
+			return 0
 		}
-		if a.lib.err != "" {
-			a.errorBar(c, p)
-		}
-		if a.lib.chosen.Len() > 1 {
-			ui.Row(c).Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).
-				Background(p.AccentSoft).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
-				Children(func() {
-					ui.Text(c, fmt.Sprintf("已选 %d 项", a.lib.chosen.Len())).
-						FontSize(12).Bold().TextColor(p.AccentText).Grow(1)
-				})
-		}
-
-		ui.List(c, &a.lib.list, len(items), func(i int) {
-			a.libraryRow(c, p, items, i)
-		}).Grow(1).Padding(8, 8).Children(func() {
-			if len(items) == 0 {
-				a.libraryEmpty(c, p)
-			}
-		})
-	})
-}
-
-func (a *App) activeTagStrip(c *ui.Context, p palette) {
-	ui.Row(c).Padding(6, 12).Gap(6).Wrap().AlignItems(ui.Center).
-		Background(p.Subtle).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
-		Children(func() {
-			for _, id := range a.lib.filter.TagIDs {
-				tag, ok := a.tagByID(id)
-				if !ok {
-					continue
-				}
-				b := ui.Button(c, "").Label("移除标签 "+tag.Name).Height(22).Padding(0, 8).Gap(4).
-					Radius(radiusPill).Background(p.AccentSoft).Border(0, ui.Transparent)
-				b.Children(func() {
-					ui.Text(c, "#"+tag.Name).FontSize(11.5).TextColor(p.AccentText).SingleLine()
-					ui.Icon(c, iconClose).FontSize(10).TextColor(p.AccentText)
-				})
-				if b.Clicked() {
-					a.lib.filter.TagIDs = toggleID(a.lib.filter.TagIDs, tag.ID)
-				}
-			}
-		})
-}
-
-func (a *App) errorBar(c *ui.Context, p palette) {
-	ui.Row(c).Padding(8, 12).Gap(8).AlignItems(ui.Center).Background(p.DangerSoft).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.DangerBorder).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(14).TextColor(p.Danger)
-		ui.Text(c, a.lib.err).FontSize(12).TextColor(p.Danger).Grow(1).Wrap()
-		if iconButton(c, p, iconClose, "关闭错误").Size(22, 22).Clicked() {
-			a.lib.err = ""
-		}
-	})
-}
-
-func (a *App) libraryRow(c *ui.Context, p palette, items []store.Snippet, i int) {
-	sn := items[i]
-	m := a.metaFor(sn)
-	chosen := a.lib.chosen.Has(sn.ID)
-	active := chosen || (a.lib.chosen.Len() == 0 && a.lib.selectedID == sn.ID)
-	row := ui.Row(c).Key(sn.ID).Height(56).Padding(0, 12).Gap(8).Radius(radiusCtrl).
-		AlignItems(ui.Center)
-	hovered := row.Hovered()
-	switch {
-	case active:
-		row.Background(p.AccentSoft)
-	case hovered:
-		row.Background(p.Hover)
-	}
-	row.Children(func() {
-		ui.Column(c).Grow(1).Justify(ui.Center).Gap(4).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				title := ui.Text(c, sn.Title).FontSize(13.5).TextColor(p.Text).SingleLine()
-				if active {
-					title.Bold()
-				}
-				varBadge(c, p, m.badgeLabel, active)
-			})
-			ui.Text(c, m.preview).FontSize(12).TextColor(p.TextSecondary).SingleLine()
-		})
-		if hovered && a.lib.chosen.Len() <= 1 {
-			ui.Row(c).Gap(2).Shrink(0).Children(func() {
-				if iconButton(c, p, iconPencil, "编辑").Size(24, 24).Clicked() {
-					a.requestDiscardEditor(func() { a.openEditor(&sn) })
-				}
-				if iconButton(c, p, iconTrash, "删除").Size(24, 24).Clicked() {
-					a.askDeleteSnippets([]int64{sn.ID})
-				}
-			})
-		} else if sn.GroupName != "" {
-			ui.Text(c, sn.GroupName).FontSize(12).TextColor(p.TextMuted).SingleLine().Shrink(0)
-		}
-	})
-	if row.RowDoubleClicked() {
-		a.requestDiscardEditor(func() { a.openEditor(&sn) })
-	}
-}
-
-func (a *App) libraryEmpty(c *ui.Context, p palette) {
-	filtered := a.lib.filter.Keyword != "" || a.lib.filter.Scope != scopeAll || len(a.lib.filter.TagIDs) > 0
-	ui.Column(c).Fill().Center().Gap(10).Children(func() {
-		ui.Icon(c, iconInbox).FontSize(24).TextColor(p.TextMuted)
-		if filtered {
-			ui.Text(c, "没有匹配的预设文本").FontSize(13).TextColor(p.TextSecondary)
-			if secondaryButton(c, p, nil, "清除筛选").Clicked() {
-				a.lib.filter = FilterState{Scope: scopeAll}
-			}
+		return keys[0]
+	}, func(chosenID, _ int64) {
+		if chosenID == 0 {
 			return
 		}
-		ui.Text(c, "暂无预设文本").FontSize(13).TextColor(p.TextSecondary)
-		if secondaryButton(c, p, iconPlus, "新建预设文本").Clicked() {
-			a.requestDiscardEditor(func() { a.openEditor(nil) })
+		ed := a.editor.Peek()
+		if ed == nil {
+			a.lib.selectedID.Set(chosenID)
+			return
 		}
+		if chosenID == a.lib.selectedID.Peek() || ed.id == chosenID {
+			return
+		}
+		if a.editorDirtyPeek(ed) {
+			target := chosenID
+			if ed.id != 0 {
+				a.lib.chosen.Replace(ed.id)
+			} else if sid := a.lib.selectedID.Peek(); sid != 0 {
+				a.lib.chosen.Replace(sid)
+			} else {
+				a.lib.chosen.Clear()
+			}
+			a.requestDiscardEditor(func() {
+				a.lib.selectedID.Set(target)
+				a.lib.chosen.Replace(target)
+				a.editor.Set(nil)
+			})
+			return
+		}
+		a.lib.selectedID.Set(chosenID)
+		a.editor.Set(nil)
+	})
+
+	sameSnippets := func(x, y []store.Snippet) bool {
+		if len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if x[i].ID != y[i].ID || x[i].Title != y[i].Title || x[i].Content != y[i].Content || x[i].GroupName != y[i].GroupName {
+				return false
+			}
+		}
+		return true
+	}
+	items := ui.NewSignalFunc(a.cachedFilter(&a.lib.cache, a.libFilterPeek(), true), sameSnippets)
+	ui.WatchFunc(func() []store.Snippet {
+		_ = a.dataVer.Get()
+		return a.cachedFilter(&a.lib.cache, a.libFilterRead(), true)
+	}, func(next, _ []store.Snippet) {
+		items.Set(next)
+	}, sameSnippets)
+
+	ui.Column().Style(styleFill, s.Background(mono.Elevated)).Children(func() {
+		ui.Row().Style(
+			s.Height(40), s.Padding(0, 10), s.Gap(6), styleRowCenter, styleBorderBottom,
+		).Children(func() {
+			iconButton(iconSidebar, "切换侧栏", func() {
+				a.lib.sidebarHidden.Set(!a.lib.sidebarHidden.Peek())
+			}).Style(s.Width(24), s.Height(24))
+			ui.Text(a.currentScopeLabel).Style(
+				s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(mono.Text), s.SingleLine(true),
+			)
+			countText(func() int { return len(items.Get()) })
+			ui.Spacer()
+			// Solid accent budget: keep at most one solid primary button per screen (ui-design-mono 00 §4).
+			ui.Show(func() bool { return a.editor.Get() == nil }, func() {
+				primaryButton(iconPlus, "新建", func() {
+					a.requestDiscardEditor(func() { a.openEditor(nil) })
+				})
+			}, func() {
+				secondaryButton(iconPlus, "新建", func() {
+					a.requestDiscardEditor(func() { a.openEditor(nil) })
+				})
+			})
+		})
+
+		ui.Row().Style(
+			s.Height(40), s.Padding(0, 12), s.Gap(8), styleRowCenter, styleBorderBottom,
+		).Children(func() {
+			ui.Icon(iconSearch).Style(s.FontSize(14), s.TextColor(mono.TextMuted))
+			ui.TextInput(a.lib.keyword).
+				Placeholder("搜索标题或内容").
+				Style(s.Grow(1), s.FontSize(13), styleTransparentIn).
+				Ref(&a.lib.searchEl)
+			ui.Show(func() bool { return a.lib.keyword.Get() != "" }, func() {
+				iconButton(iconClose, "清除搜索", func() {
+					a.lib.keyword.Set("")
+				}).Style(s.Width(24), s.Height(24))
+			})
+		})
+
+		ui.Show(func() bool { return len(a.lib.tagIDs.Get()) > 0 }, func() {
+			a.activeTagStrip()
+		})
+		ui.Show(func() bool { return a.lib.err.Get() != "" }, func() {
+			a.errorBar()
+		})
+		ui.Show(func() bool { return a.lib.chosen.Len() > 1 }, func() {
+			ui.Row().Style(
+				s.Height(32), s.Padding(0, 12), s.Gap(6), styleRowCenter,
+				s.Background(mono.AccentSoft), styleBorderBottom,
+			).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf("已选 %d 项", a.lib.chosen.Len())
+				}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.AccentText), s.Grow(1))
+			})
+		})
+
+		ui.Box().Style(s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+			ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
+				a.lib.listEl = ui.List(items, func(sn store.Snippet) int64 { return sn.ID }, func(sn store.Snippet, _ ui.ListRow) {
+					a.libraryRow(sn)
+				}).RowLabel(func(sn store.Snippet) string { return sn.Title }).
+					RowStyle(s.Of(s.Background(s.Transparent), s.Padding(0))).
+					SelectMany(a.lib.chosen).
+					Reorder(func(rows []int, to int) { a.reorderSnippets(items.Peek(), rows, to) }).
+					OnActivate(func(sn store.Snippet) {
+						a.requestDiscardEditor(func() { a.openEditor(&sn) })
+					}).
+					Style(styleFill, s.Padding(8, 8))
+			}, func() {
+				a.libraryEmpty()
+			})
+		})
+	})
+}
+
+func (a *App) activeTagStrip() {
+	ui.Row().Style(
+		s.Padding(6, 12), s.Gap(6), s.Wrap(true), styleRowCenter,
+		s.Background(mono.Subtle), styleBorderBottom,
+	).Children(func() {
+		ui.For(func() []int64 {
+			_ = a.dataVer.Get()
+			return a.lib.tagIDs.Get()
+		}, func(id int64) int64 { return id }, func(id int64) {
+			tag, ok := a.tagByID(id)
+			if !ok {
+				return
+			}
+			ui.Button("").Label("移除标签 "+tag.Name).Style(
+				s.Height(22), s.Padding(0, 8), s.Gap(4), s.Radius(radiusPill),
+				s.Background(mono.AccentSoft), s.BorderWidth(0),
+			).OnClick(func() {
+				a.lib.tagIDs.Set(toggleID(slices.Clone(a.lib.tagIDs.Peek()), tag.ID))
+			}).Children(func() {
+				ui.Text("#"+tag.Name).Style(s.FontSize(11.5), s.TextColor(mono.AccentText), s.SingleLine(true))
+				ui.Icon(iconClose).Style(s.FontSize(10), s.TextColor(mono.AccentText))
+			})
+		})
+	})
+}
+
+func (a *App) errorBar() {
+	ui.Row().Style(
+		s.Padding(8, 12), s.Gap(8), styleRowCenter,
+		s.Background(mono.DangerSoft), s.BorderWidth(0, 0, 1, 0), s.BorderColor(mono.DangerBorder),
+	).Children(func() {
+		ui.Icon(iconAlert).Style(s.FontSize(14), s.TextColor(mono.Danger))
+		ui.Text(a.lib.err).Style(s.FontSize(12), s.TextColor(mono.Danger), s.Grow(1))
+		iconButton(iconClose, "关闭错误", func() { a.lib.err.Set("") }).Style(s.Width(22), s.Height(22))
+	})
+}
+
+func (a *App) libraryRow(sn store.Snippet) {
+	m := a.metaFor(sn)
+	hovered := ui.NewSignal(false)
+	active := func() bool {
+		if a.lib.chosen.Has(sn.ID) {
+			return true
+		}
+		return a.lib.chosen.Len() == 0 && a.lib.selectedID.Get() == sn.ID
+	}
+	ui.Row().Style(
+		s.Height(56), s.Padding(0, 12), s.Gap(8), s.Radius(radiusCtrl), styleRowCenter,
+		s.Dynamic(func() s.Attr {
+			if active() {
+				return s.Background(mono.AccentSoft)
+			}
+			return s.Background(s.Transparent)
+		}),
+		s.Hover(s.Background(mono.Hover)),
+	).OnHover(func(in bool) {
+		hovered.Set(in)
+	}).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Justify(s.Center), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Gap(6), styleRowCenter).Children(func() {
+				ui.Text(sn.Title).Style(
+					s.FontSize(13.5), s.TextColor(mono.Text), s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						if active() {
+							return s.FontWeight(s.Bold)
+						}
+						return s.FontWeight(s.Regular)
+					}),
+				)
+				if m.badgeLabel != "" {
+					varBadgeReactive(m.badgeLabel, active)
+				}
+			})
+			ui.Text(m.preview).Style(s.FontSize(12), s.TextColor(mono.TextSecondary), s.SingleLine(true))
+		})
+		ui.Show(func() bool { return hovered.Get() && a.lib.chosen.Len() <= 1 }, func() {
+			ui.Row().Style(s.Gap(2), s.NoShrink(true)).Children(func() {
+				iconButton(iconPencil, "编辑", func() {
+					a.requestDiscardEditor(func() { a.openEditor(&sn) })
+				}).Style(s.Width(24), s.Height(24))
+				iconButton(iconTrash, "删除", func() {
+					a.askDeleteSnippets([]int64{sn.ID})
+				}).Style(s.Width(24), s.Height(24))
+			})
+		}, func() {
+			if sn.GroupName != "" {
+				ui.Text(sn.GroupName).Style(s.FontSize(12), s.TextColor(mono.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			}
+		})
+	})
+}
+
+func (a *App) libraryEmpty() {
+	ui.Dynamic(func() {
+		f := a.libFilterRead()
+		filtered := f.Keyword != "" || f.Scope != scopeAll || len(f.TagIDs) > 0
+		ui.Column().Style(styleFill, s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+			ui.Icon(iconInbox).Style(s.FontSize(24), s.TextColor(mono.TextMuted))
+			if filtered {
+				ui.Text("没有匹配的预设文本").Style(s.FontSize(13), s.TextColor(mono.TextSecondary))
+				secondaryButton(nil, "清除筛选", func() {
+					a.setLibFilter(FilterState{Scope: scopeAll})
+				})
+				return
+			}
+			ui.Text("暂无预设文本").Style(s.FontSize(13), s.TextColor(mono.TextSecondary))
+			secondaryButton(iconPlus, "新建预设文本", func() {
+				a.requestDiscardEditor(func() { a.openEditor(nil) })
+			})
+		})
 	})
 }
 
 func (a *App) askDelete(title, message, action string, run func()) {
-	a.lib.confirm = &confirmState{title: title, message: message, action: action, run: run}
+	a.lib.confirm.Set(&confirmState{title: title, message: message, action: action, run: run})
+	a.lib.confirmOpen.Set(true)
 }
 
 func (a *App) askDeleteSnippets(ids []int64) {
@@ -505,24 +660,31 @@ func (a *App) askDeleteSnippets(ids []int64) {
 	a.askDelete("确认删除预设文本", message, "删除预设", func() { a.report(a.deleteSnippets(ids)) })
 }
 
-func (a *App) confirmDialog(c *ui.Context) {
-	cf := a.lib.confirm
-	if cf == nil {
-		return
-	}
-	action := cf.action
-	if action == "" {
-		action = "确定"
-	}
-	open := true
-	switch ui.AlertDialog(c, &open, cf.title, cf.message, "取消", action) {
-	case 1:
-		a.lib.confirm = nil
-		cf.run()
-	case ui.AlertDismissed:
-		a.lib.confirm = nil
-	}
-	if !open {
-		a.lib.confirm = nil
-	}
+func (a *App) confirmDialog() {
+	ui.Dynamic(func() {
+		cf := a.lib.confirm.Get()
+		if cf == nil {
+			return
+		}
+		action := cf.action
+		if action == "" {
+			action = "确定"
+		}
+		ui.AlertDialog(a.lib.confirmOpen, cf.title, cf.message,
+			ui.AlertButton{Label: "取消"},
+			ui.AlertButton{
+				Label:       action,
+				Destructive: true,
+				OnClick: func() {
+					a.lib.confirm.Set(nil)
+					cf.run()
+				},
+			},
+		)
+	})
+	ui.Watch(func() bool { return a.lib.confirmOpen.Get() }, func(open, prev bool) {
+		if prev && !open {
+			a.lib.confirm.Set(nil)
+		}
+	})
 }

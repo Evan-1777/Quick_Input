@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"quick-input/internal/platform"
@@ -37,55 +38,90 @@ const (
 	pageSettings
 )
 
-// fillState holds the active inline variable fill-in session inside the overlay.
-type fillState struct {
-	snippet      store.Snippet
-	tmpl         templateInfo
-	values       []string
-	handles      []ui.Handle
-	focusIdx     int
-	focusPending bool
+func equalInt64Ptr(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
-// overlayState is the quick panel's model. Handles and list state live here,
-// never elements.
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// fillState holds the active inline variable fill-in session inside the overlay.
+type fillState struct {
+	snippet  store.Snippet
+	tmpl     templateInfo
+	values   []*ui.Signal[string]
+	inputs   []ui.Element
+	focusIdx int
+}
+
+func (fs *fillState) rawValues() []string {
+	vals := make([]string, len(fs.values))
+	for i, sig := range fs.values {
+		vals[i] = sig.Peek()
+	}
+	return vals
+}
+
+func (fs *fillState) readValues() []string {
+	vals := make([]string, len(fs.values))
+	for i, sig := range fs.values {
+		vals[i] = sig.Get()
+	}
+	return vals
+}
+
+// overlayState is the quick panel's signal-backed model.
 type overlayState struct {
-	filter  FilterState
+	keyword *ui.Signal[string]
+	scope   *ui.Signal[string]
+	groupID *ui.Signal[*int64]
+	tagIDs  *ui.Signal[[]int64]
 	cache   filterCache
-	chosen  int
-	visible bool
-	list    ui.ListState
-	search  ui.Handle
-	filling *fillState
+	chosen  *ui.Signal[int]
+	visible *ui.Signal[bool]
+	listEl  *ui.ListElement[store.Snippet, int64]
+	search  ui.Element
+	filling *ui.Signal[*fillState]
 }
 
 // libraryState is the manager's 3-pane workbench model.
 type libraryState struct {
-	filter    FilterState
-	cache     filterCache
-	chosen    ui.Selection[int64]
-	list      ui.ListState
-	groupList ui.ListState
-	page      page
+	keyword *ui.Signal[string]
+	scope   *ui.Signal[string]
+	groupID *ui.Signal[*int64]
+	tagIDs  *ui.Signal[[]int64]
+	cache   filterCache
 
-	splitNav      float32
-	splitList     float32
-	sidebarHidden bool
+	chosen *ui.Set[int64]
+	listEl *ui.ListElement[store.Snippet, int64]
+	page   *ui.Signal[page]
 
-	selectedID   int64
-	copiedID     int64
-	copiedUntil  time.Time
-	searchHandle ui.Handle
+	splitNav      *ui.Signal[float32]
+	splitList     *ui.Signal[float32]
+	sidebarHidden *ui.Signal[bool]
 
-	err string
+	selectedID *ui.Signal[int64]
+	copiedID   *ui.Signal[int64]
+	searchEl   ui.Element
 
-	addingKind    string // "group" or "tag"
-	addingValue   string
-	renamingKind  string
-	renamingID    int64
-	renamingValue string
+	err *ui.Signal[string]
 
-	confirm *confirmState
+	addingKind    *ui.Signal[string] // "group" or "tag"
+	addingValue   *ui.Signal[string]
+	renamingKind  *ui.Signal[string]
+	renamingID    *ui.Signal[int64]
+	renamingValue *ui.Signal[string]
+
+	confirmOpen *ui.Signal[bool]
+	confirm     *ui.Signal[*confirmState]
 }
 
 type confirmState struct {
@@ -95,23 +131,23 @@ type confirmState struct {
 	run     func()
 }
 
-// editorState is the right-pane editor draft with cached template parsing.
+// editorState is the right-pane editor draft with reactive signals and cached template parsing.
 type editorState struct {
 	id          int64
-	title       string
-	content     string
-	groupID     *int64
-	tagIDs      []int64
-	newTag      string
-	err         string
+	title       *ui.Signal[string]
+	content     *ui.Signal[string]
+	groupID     *ui.Signal[*int64]
+	tagIDs      *ui.Signal[[]int64]
+	newTag      *ui.Signal[string]
+	err         *ui.Signal[string]
 	lastContent string
 	cachedTmpl  templateInfo
 }
 
-func (e *editorState) template() templateInfo {
-	if e.content != e.lastContent {
-		e.lastContent = e.content
-		e.cachedTmpl = parseTemplate(e.content)
+func (e *editorState) template(content string) templateInfo {
+	if content != e.lastContent {
+		e.lastContent = content
+		e.cachedTmpl = parseTemplate(content)
 	}
 	return e.cachedTmpl
 }
@@ -126,6 +162,7 @@ type App struct {
 	manager *mygo.Window
 
 	dataRev        uint64
+	dataVer        *ui.Signal[uint64]
 	groups         []store.Group
 	tags           []store.Tag
 	snippets       []store.Snippet
@@ -135,13 +172,15 @@ type App struct {
 	groupCounts    map[int64]int
 	tagCounts      map[int64]int
 
-	showUngrouped bool
-	hotkey        string // registered with the OS
-	saved         string // persisted preference
+	showUngrouped    bool
+	showUngroupedSig *ui.Signal[bool]
+	hotkey           string // registered with the OS
+	saved            string // persisted preference
+	savedSig         *ui.Signal[string]
 
 	overlay overlayState
 	lib     libraryState
-	editor  *editorState
+	editor  *ui.Signal[*editorState]
 }
 
 // New builds the app model. Windows are injected later by Attach.
@@ -149,15 +188,100 @@ func New(st *store.Store, paster platform.Paster, shortcuts Shortcuts) *App {
 	if shortcuts == nil {
 		shortcuts = NewShortcuts()
 	}
-	a := &App{store: st, paster: paster, shortcuts: shortcuts}
-	a.lib.filter.Scope = scopeAll
-	a.lib.splitNav = 196
-	a.lib.splitList = 286
-	a.overlay.filter.Scope = scopeAll
+	showUngrouped := false
 	if value, err := st.GetSetting(store.SettingOverlayShowUngrouped); err == nil && value == "1" {
-		a.showUngrouped = true
+		showUngrouped = true
 	}
-	return a
+	return &App{
+		store:            st,
+		paster:           paster,
+		shortcuts:        shortcuts,
+		dataVer:          ui.NewSignal(uint64(0)),
+		showUngrouped:    showUngrouped,
+		showUngroupedSig: ui.NewSignal(showUngrouped),
+		savedSig:         ui.NewSignal(""),
+		overlay: overlayState{
+			keyword: ui.NewSignal(""),
+			scope:   ui.NewSignal(scopeAll),
+			groupID: ui.NewSignalFunc[*int64](nil, equalInt64Ptr),
+			tagIDs:  ui.NewSignalFunc([]int64(nil), slices.Equal),
+			chosen:  ui.NewSignal(0),
+			visible: ui.NewSignal(false),
+			filling: ui.NewSignal[*fillState](nil),
+		},
+		lib: libraryState{
+			keyword:       ui.NewSignal(""),
+			scope:         ui.NewSignal(scopeAll),
+			groupID:       ui.NewSignalFunc[*int64](nil, equalInt64Ptr),
+			tagIDs:        ui.NewSignalFunc([]int64(nil), slices.Equal),
+			chosen:        ui.NewSet[int64](),
+			page:          ui.NewSignal(pageList),
+			splitNav:      ui.NewSignal(float32(196)),
+			splitList:     ui.NewSignal(float32(286)),
+			sidebarHidden: ui.NewSignal(false),
+			selectedID:    ui.NewSignal(int64(0)),
+			copiedID:      ui.NewSignal(int64(0)),
+			err:           ui.NewSignal(""),
+			addingKind:    ui.NewSignal(""),
+			addingValue:   ui.NewSignal(""),
+			renamingKind:  ui.NewSignal(""),
+			renamingID:    ui.NewSignal(int64(0)),
+			renamingValue: ui.NewSignal(""),
+			confirmOpen:   ui.NewSignal(false),
+			confirm:       ui.NewSignal[*confirmState](nil),
+		},
+		editor: ui.NewSignal[*editorState](nil),
+	}
+}
+
+func (a *App) overlayFilterPeek() FilterState {
+	return FilterState{
+		Keyword: a.overlay.keyword.Peek(),
+		Scope:   a.overlay.scope.Peek(),
+		GroupID: cloneInt64Ptr(a.overlay.groupID.Peek()),
+		TagIDs:  slices.Clone(a.overlay.tagIDs.Peek()),
+	}
+}
+
+func (a *App) overlayFilterRead() FilterState {
+	return FilterState{
+		Keyword: a.overlay.keyword.Get(),
+		Scope:   a.overlay.scope.Get(),
+		GroupID: cloneInt64Ptr(a.overlay.groupID.Get()),
+		TagIDs:  slices.Clone(a.overlay.tagIDs.Get()),
+	}
+}
+
+func (a *App) setOverlayFilter(f FilterState) {
+	a.overlay.keyword.Set(f.Keyword)
+	a.overlay.scope.Set(f.Scope)
+	a.overlay.groupID.Set(cloneInt64Ptr(f.GroupID))
+	a.overlay.tagIDs.Set(slices.Clone(f.TagIDs))
+}
+
+func (a *App) libFilterPeek() FilterState {
+	return FilterState{
+		Keyword: a.lib.keyword.Peek(),
+		Scope:   a.lib.scope.Peek(),
+		GroupID: cloneInt64Ptr(a.lib.groupID.Peek()),
+		TagIDs:  slices.Clone(a.lib.tagIDs.Peek()),
+	}
+}
+
+func (a *App) libFilterRead() FilterState {
+	return FilterState{
+		Keyword: a.lib.keyword.Get(),
+		Scope:   a.lib.scope.Get(),
+		GroupID: cloneInt64Ptr(a.lib.groupID.Get()),
+		TagIDs:  slices.Clone(a.lib.tagIDs.Get()),
+	}
+}
+
+func (a *App) setLibFilter(f FilterState) {
+	a.lib.keyword.Set(f.Keyword)
+	a.lib.scope.Set(f.Scope)
+	a.lib.groupID.Set(cloneInt64Ptr(f.GroupID))
+	a.lib.tagIDs.Set(slices.Clone(f.TagIDs))
 }
 
 // SetShowUngrouped persists the panel's ungrouped preference and updates state.
@@ -170,15 +294,19 @@ func (a *App) SetShowUngrouped(show bool) error {
 		return fmt.Errorf("保存设置失败: %w", err)
 	}
 	a.showUngrouped = show
-	if !show && a.overlay.filter.Scope == scopeUngrouped {
-		a.overlay.filter = a.defaultOverlayScope()
+	a.showUngroupedSig.Set(show)
+	if !show && a.overlay.scope.Peek() == scopeUngrouped {
+		a.setOverlayFilter(a.defaultOverlayScope())
 	}
 	a.overlay.cache.valid = false
 	return nil
 }
 
 // SetStartupHotkey records the registered combination and the saved one.
-func (a *App) SetStartupHotkey(registered, saved string) { a.hotkey, a.saved = registered, saved }
+func (a *App) SetStartupHotkey(registered, saved string) {
+	a.hotkey, a.saved = registered, saved
+	a.savedSig.Set(saved)
+}
 
 // RegisterHotkey registers spec for toggling the overlay.
 func (a *App) RegisterHotkey(spec string) error {
@@ -206,10 +334,15 @@ func (a *App) Reload() error {
 	a.groups, a.tags, a.snippets = groups, tags, snippets
 	a.rebuildIndex()
 	a.dataRev++
-	pruneFilter(&a.overlay.filter, groups, tags)
-	pruneFilter(&a.lib.filter, groups, tags)
+	ov := a.overlayFilterPeek()
+	pruneFilter(&ov, groups, tags)
+	a.setOverlayFilter(ov)
+	lb := a.libFilterPeek()
+	pruneFilter(&lb, groups, tags)
+	a.setLibFilter(lb)
 	a.pruneSelection()
 	a.syncSelected()
+	a.dataVer.Set(a.dataRev)
 	return nil
 }
 
@@ -279,15 +412,15 @@ func (a *App) tagByID(id int64) (store.Tag, bool) {
 }
 
 func (a *App) syncSelected() {
-	if a.lib.selectedID != 0 {
-		if _, ok := a.snippetByID(a.lib.selectedID); ok {
+	if id := a.lib.selectedID.Peek(); id != 0 {
+		if _, ok := a.snippetByID(id); ok {
 			return
 		}
 	}
 	if len(a.snippets) > 0 {
-		a.lib.selectedID = a.snippets[0].ID
+		a.lib.selectedID.Set(a.snippets[0].ID)
 	} else {
-		a.lib.selectedID = 0
+		a.lib.selectedID.Set(0)
 	}
 }
 
@@ -295,22 +428,18 @@ func (a *App) reload() { a.report(a.Reload()) }
 
 func (a *App) report(err error) {
 	if err != nil {
-		a.lib.err = err.Error()
+		a.lib.err.Set(err.Error())
 	}
 }
 
 func (a *App) pruneSelection() {
-	if a.lib.chosen.Len() == 0 {
+	if a.lib.chosen.PeekLen() == 0 {
 		return
 	}
-	var stale []int64
-	for id := range a.lib.chosen.All() {
+	for _, id := range a.lib.chosen.PeekKeys() {
 		if _, ok := a.metaByID[id]; !ok {
-			stale = append(stale, id)
+			a.lib.chosen.Delete(id)
 		}
-	}
-	for _, id := range stale {
-		a.lib.chosen.Remove(id)
 	}
 }
 
@@ -324,17 +453,15 @@ func (a *App) cachedFilter(cache *filterCache, f FilterState, allowUngrouped boo
 }
 
 func (a *App) firstChosenID() int64 {
-	for id := range a.lib.chosen.All() {
-		return id
+	keys := a.lib.chosen.PeekKeys()
+	if len(keys) > 0 {
+		return keys[0]
 	}
 	return 0
 }
 
 func (a *App) chosenIDs() []int64 {
-	ids := make([]int64, 0, a.lib.chosen.Len())
-	for id := range a.lib.chosen.All() {
-		ids = append(ids, id)
-	}
+	ids := a.lib.chosen.PeekKeys()
 	if len(ids) > 1 {
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	}
@@ -391,7 +518,7 @@ func (a *App) ShowOverlay() {
 	a.paster.CaptureTarget()
 	a.reload()
 	a.resetOverlay()
-	a.overlay.visible = true
+	a.overlay.visible.Set(true)
 	a.presentOverlay()
 }
 
@@ -409,7 +536,7 @@ func (a *App) ShowOverlayFill(id int64) {
 		a.chooseSnippet(id)
 		return
 	}
-	a.overlay.visible = true
+	a.overlay.visible.Set(true)
 	a.openFill(sn, ti)
 	a.presentOverlay()
 }
@@ -424,15 +551,15 @@ func (a *App) presentOverlay() {
 	a.panel.SetPosition(work.X+(work.Width-width)/2, work.Y+(work.Height-height)/3)
 	a.panel.Show()
 	a.panel.Focus()
-	if a.overlay.filling == nil {
+	if a.overlay.filling.Peek() == nil {
 		a.overlay.search.Focus()
 	}
 }
 
 // HideOverlay hides the quick panel and clears any pending variable form.
 func (a *App) HideOverlay() {
-	a.overlay.visible = false
-	a.overlay.filling = nil
+	a.overlay.visible.Set(false)
+	a.overlay.filling.Set(nil)
 	if a.panel != nil {
 		a.panel.Hide()
 	}
@@ -450,11 +577,11 @@ func (a *App) ToggleOverlay() {
 // ShowManager opens the manager workbench, optionally straight into creation.
 func (a *App) ShowManager(create bool) {
 	a.reload()
-	a.lib.page = pageList
+	a.lib.page.Set(pageList)
 	if create {
 		a.openEditor(nil)
 	} else {
-		a.editor = nil
+		a.editor.Set(nil)
 	}
 	if a.manager != nil {
 		a.manager.Show()
@@ -465,9 +592,9 @@ func (a *App) ShowManager(create bool) {
 // ShowSettings switches the manager to the settings view.
 func (a *App) ShowSettings() {
 	a.requestDiscardEditor(func() {
-		a.lib.page = pageSettings
-		a.lib.err = ""
-		a.editor = nil
+		a.lib.page.Set(pageSettings)
+		a.lib.err.Set("")
+		a.editor.Set(nil)
 		if a.manager != nil {
 			a.manager.Show()
 			a.manager.Focus()
@@ -480,25 +607,30 @@ func (a *App) defaultOverlayScope() FilterState {
 }
 
 func (a *App) resetOverlayCursor() {
-	a.overlay.chosen = 0
-	a.overlay.list.ScrollTo(0, ui.Start)
+	a.overlay.chosen.Set(0)
+	if a.overlay.listEl != nil && a.overlay.listEl.Valid() {
+		a.overlay.listEl.ScrollTo(0, s.Start)
+	}
 }
 
 func (a *App) resetOverlay() {
-	a.overlay.filter = a.defaultOverlayScope()
-	a.overlay.filling = nil
+	a.setOverlayFilter(a.defaultOverlayScope())
+	a.overlay.filling.Set(nil)
 	a.resetOverlayCursor()
 }
 
 func (a *App) openFill(sn store.Snippet, ti templateInfo) {
-	a.overlay.filling = &fillState{
-		snippet:      sn,
-		tmpl:         ti,
-		values:       make([]string, len(ti.custom)),
-		handles:      make([]ui.Handle, len(ti.custom)),
-		focusIdx:     0,
-		focusPending: true,
+	vals := make([]*ui.Signal[string], len(ti.custom))
+	for i := range vals {
+		vals[i] = ui.NewSignal("")
 	}
+	a.overlay.filling.Set(&fillState{
+		snippet:  sn,
+		tmpl:     ti,
+		values:   vals,
+		inputs:   make([]ui.Element, len(ti.custom)),
+		focusIdx: 0,
+	})
 }
 
 // chooseSnippet reads from the in-memory index first to avoid a redundant DB
@@ -512,7 +644,7 @@ func (a *App) chooseSnippet(id int64) {
 		var err error
 		sn, err = a.store.GetSnippetByID(id)
 		if err != nil {
-			a.overlay.visible = false
+			a.overlay.visible.Set(false)
 			return
 		}
 		ti = parseTemplate(sn.Content)
@@ -525,8 +657,8 @@ func (a *App) chooseSnippet(id int64) {
 }
 
 func (a *App) submitFill() {
-	if fs := a.overlay.filling; fs != nil {
-		a.pasteAndHide(fs.tmpl.resolve(fs.snippet.Content, fs.values, time.Now()))
+	if fs := a.overlay.filling.Peek(); fs != nil {
+		a.pasteAndHide(fs.tmpl.resolve(fs.snippet.Content, fs.rawValues(), time.Now()))
 	}
 }
 
@@ -534,12 +666,12 @@ func (a *App) pasteAndHide(text string) {
 	a.HideOverlay()
 	paste := func() {
 		if err := a.paster.Paste(text); err != nil {
-			mygo.RunOnMain(func() {
-				a.lib.err = err.Error()
-				if a.manager != nil {
-					a.manager.Invalidate()
-				}
-			})
+			if a.manager != nil {
+				msg := err.Error()
+				a.manager.Update(func() { a.lib.err.Set(msg) })
+			} else {
+				a.lib.err.Set(err.Error())
+			}
 		}
 	}
 	if a.panel == nil {
@@ -560,6 +692,7 @@ func (a *App) SetHotkey(spec string) error {
 			return fmt.Errorf("保存设置失败: %w", err)
 		}
 		a.saved = spec
+		a.savedSig.Set(spec)
 		return nil
 	}
 	if err := a.shortcuts.Register(spec, a.ToggleOverlay); err != nil {
@@ -578,6 +711,7 @@ func (a *App) SetHotkey(spec string) error {
 	}
 	old := a.hotkey
 	a.hotkey, a.saved = spec, spec
+	a.savedSig.Set(spec)
 	if old != "" && old != spec {
 		a.shortcuts.Unregister(old)
 	}
@@ -589,7 +723,7 @@ func (a *App) saveSnippet(in store.SnippetInput) (store.Snippet, error) {
 	if err != nil {
 		return store.Snippet{}, err
 	}
-	a.lib.selectedID = sn.ID
+	a.lib.selectedID.Set(sn.ID)
 	a.reload()
 	return sn, nil
 }
@@ -599,12 +733,12 @@ func (a *App) deleteSnippets(ids []int64) error {
 		return err
 	}
 	for _, id := range ids {
-		a.lib.chosen.Remove(id)
-		if a.lib.selectedID == id {
-			a.lib.selectedID = 0
+		a.lib.chosen.Delete(id)
+		if a.lib.selectedID.Peek() == id {
+			a.lib.selectedID.Set(0)
 		}
-		if a.editor != nil && a.editor.id == id {
-			a.editor = nil
+		if ed := a.editor.Peek(); ed != nil && ed.id == id {
+			a.editor.Set(nil)
 		}
 	}
 	a.reload()
@@ -623,8 +757,10 @@ func (a *App) deleteGroup(id int64) error {
 	if err := a.store.DeleteGroup(id); err != nil {
 		return err
 	}
-	if a.lib.filter.Scope == scopeGroup && a.lib.filter.GroupID != nil && *a.lib.filter.GroupID == id {
-		a.lib.filter = FilterState{Scope: scopeAll}
+	if a.lib.scope.Peek() == scopeGroup {
+		if gid := a.lib.groupID.Peek(); gid != nil && *gid == id {
+			a.setLibFilter(FilterState{Scope: scopeAll})
+		}
 	}
 	a.reload()
 	return nil
@@ -642,8 +778,8 @@ func (a *App) deleteTag(id int64) error {
 	if err := a.store.DeleteTag(id); err != nil {
 		return err
 	}
-	a.lib.filter.TagIDs = slices.DeleteFunc(a.lib.filter.TagIDs, func(x int64) bool { return x == id })
-	a.overlay.filter.TagIDs = slices.DeleteFunc(a.overlay.filter.TagIDs, func(x int64) bool { return x == id })
+	a.lib.tagIDs.Set(slices.DeleteFunc(slices.Clone(a.lib.tagIDs.Peek()), func(x int64) bool { return x == id }))
+	a.overlay.tagIDs.Set(slices.DeleteFunc(slices.Clone(a.overlay.tagIDs.Peek()), func(x int64) bool { return x == id }))
 	a.reload()
 	return nil
 }
@@ -665,16 +801,25 @@ func (a *App) updateTags(ids, add, remove []int64) error {
 }
 
 func (a *App) openEditor(snippet *store.Snippet) {
-	draft := &editorState{}
+	draft := &editorState{
+		title:   ui.NewSignal(""),
+		content: ui.NewSignal(""),
+		groupID: ui.NewSignalFunc[*int64](nil, equalInt64Ptr),
+		tagIDs:  ui.NewSignalFunc([]int64(nil), slices.Equal),
+		newTag:  ui.NewSignal(""),
+		err:     ui.NewSignal(""),
+	}
 	if snippet != nil {
 		draft.id = snippet.ID
-		draft.title = snippet.Title
-		draft.content = snippet.Content
-		draft.groupID = snippet.GroupID
-		for _, tag := range snippet.Tags {
-			draft.tagIDs = append(draft.tagIDs, tag.ID)
+		draft.title.Set(snippet.Title)
+		draft.content.Set(snippet.Content)
+		draft.groupID.Set(cloneInt64Ptr(snippet.GroupID))
+		tags := make([]int64, len(snippet.Tags))
+		for i, tag := range snippet.Tags {
+			tags[i] = tag.ID
 		}
-		a.lib.selectedID = snippet.ID
+		draft.tagIDs.Set(tags)
+		a.lib.selectedID.Set(snippet.ID)
 	}
-	a.editor = draft
+	a.editor.Set(draft)
 }

@@ -1,0 +1,47 @@
+diff --git a/internal/windows/surface_access.go b/internal/windows/surface_access.go
+index 04f134c..d9c58a0 100644
+--- a/internal/windows/surface_access.go
++++ b/internal/windows/surface_access.go
+@@ -265,7 +265,7 @@ type uiaTree struct {
+ 	nodes map[uint64]*uiaElement
+ 	order []*uiaElement // in the order of the content's tree
+ 	focus uint64
+-	quiet bool // building the tree a client asked for
++	quiet int // nesting count while building the tree or inside UiaReturnRawElementProvider
+ 	// announced is the text of the live region of announcements, and
+ 	// alerted that of the alerts'.
+ 	announced, alerted string
+@@ -440,9 +440,9 @@ func (s *surface) accessRoot() *uiaElement {
+ 		s.access = t
+ 	}
+ 	if len(t.order) == 0 {
+-		t.quiet = true
++		t.quiet++
+ 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+-		t.quiet = false
++		t.quiet--
+ 	}
+ 	return t.root
+ }
+@@ -458,6 +458,12 @@ func (s *surface) getObject(wp, lp uintptr) (uintptr, bool) {
+ 		return 0, false
+ 	}
+ 	root := s.accessRoot()
++	// Suppress UIA event callbacks while UiaReturnRawElementProvider is on the
++	// stack; re-entrant WM_PAINT frames can otherwise crash UIAutomationCore.dll.
++	if t := root.tree; t != nil {
++		t.quiet++
++		defer func() { t.quiet-- }()
++	}
+ 	r, _, _ := procUiaReturnRawElementProvider.Call(s.hwnd, wp, lp, root.ptr(ifaceSimple))
+ 	return r, true
+ }
+@@ -589,7 +595,7 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
+ 		t.announcerTree = platform.AccessTree{Nodes: t.withAnnouncer, Focus: tree.Focus, Announcements: tree.Announcements, Alerts: tree.Alerts}
+ 		tree = &t.announcerTree
+ 	}
+-	notify := !t.quiet && listening()
++	notify := t.quiet == 0 && listening()
+ 	if t.sameShape(tree) {
+ 		// The same elements under the same parents, as when only a
+ 		// field's value changed: each takes its node, and the tree, its

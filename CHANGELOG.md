@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.3.1 (2026-12-25)
+
+### 修复与升级
+- 将 MyGo 框架从 `v0.7.4` 升级至 `v1.0.0-beta.16`，并将 `internal/app` 视图、主题、组件、状态与测试迁移至保留式信号架构。
+- 新增 `patches/mygo-uia-reentry.patch` 临时补丁并在 CI 构建 Windows 产物时应用：将 `internal/windows/surface_access.go` 的 `uiaTree.quiet` 改为嵌套计数并在 `UiaReturnRawElementProvider` 调用期间抑制重入 UIA 事件通知，避免 Windows 11 Build 26300 打开窗口时在 `UIAutomationCore.dll` 内触发 `0xc0000005` 崩溃。
+
 ## v0.3.0 (2026-12-25)
 
 ### 新增
