@@ -12,7 +12,7 @@ func TestManagerReorderSnippets(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	mixed, ok := tt.Find("Mixed")
 	if !ok {
@@ -24,20 +24,21 @@ func TestManagerReorderSnippets(t *testing.T) {
 	}
 	dragRow(tt, farewell.X+farewell.W/2, farewell.Y+farewell.H/2, mixed.X+mixed.W/2, mixed.Y+2)
 
-	if fx.app.editor != nil {
+	if fx.app.editor.Peek() != nil {
 		t.Fatal("拖动不应打开编辑侧边页")
 	}
 	if got := appTitles(fx.app); strings.Join(got, ",") != "Farewell,Mixed,Ungrouped,Greeting" {
 		t.Fatalf("拖动后顺序 = %v, want [Farewell Mixed Ungrouped Greeting]", got)
 	}
+	checkReactiveHealth(t, tt)
 }
 
 func TestManagerReorderWithinFilter(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
-	fx.app.lib.filter = FilterState{Scope: scopeGroup, GroupID: &fx.groupA}
+	fx.app.setLibFilter(FilterState{Scope: scopeGroup, GroupID: &fx.groupA})
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	mixed, ok := tt.Find("Mixed")
 	if !ok {
@@ -53,10 +54,10 @@ func TestManagerReorderWithinFilter(t *testing.T) {
 		t.Fatalf("过滤视图拖动后顺序 = %v, want [Greeting Mixed Ungrouped Farewell]", got)
 	}
 
-	tt = ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
-	greeting, ok = tt.Find("Greeting")
-	mixed, ok2 := tt.Find("Mixed")
+	tt2 := ui.NewTester(fx.app.ManagerView, 960, 640)
+	defer tt2.Close()
+	greeting, ok = tt2.Find("Greeting")
+	mixed, ok2 := tt2.Find("Mixed")
 	if !ok || !ok2 || greeting.Y >= mixed.Y {
 		t.Fatalf("过滤视图可见顺序错误: Greeting=%v Mixed=%v", greeting, mixed)
 	}
@@ -66,16 +67,19 @@ func TestManagerReorderMultipleSelection(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	if err := tt.Click("Mixed"); err != nil {
 		t.Fatalf("click Mixed: %v", err)
 	}
-	if err := tt.ClickWith(ui.Cmd, "Greeting"); err != nil {
+	tt.HoldModifiers(ui.Cmd)
+	if err := tt.Click("Greeting"); err != nil {
+		tt.HoldModifiers(0)
 		t.Fatalf("cmd click Greeting: %v", err)
 	}
-	if fx.app.lib.chosen.Len() != 2 {
-		t.Fatalf("选中数量 = %d, want 2", fx.app.lib.chosen.Len())
+	tt.HoldModifiers(0)
+	if fx.app.lib.chosen.PeekLen() != 2 {
+		t.Fatalf("选中数量 = %d, want 2", fx.app.lib.chosen.PeekLen())
 	}
 
 	mixed, ok := tt.Find("Mixed")
@@ -91,8 +95,8 @@ func TestManagerReorderMultipleSelection(t *testing.T) {
 	if got := appTitles(fx.app); strings.Join(got, ",") != "Ungrouped,Mixed,Greeting,Farewell" {
 		t.Fatalf("多选拖动后顺序 = %v, want [Ungrouped Mixed Greeting Farewell]", got)
 	}
-	if fx.app.lib.chosen.Len() != 2 {
-		t.Fatalf("拖动后选中数量 = %d, want 2", fx.app.lib.chosen.Len())
+	if fx.app.lib.chosen.PeekLen() != 2 {
+		t.Fatalf("拖动后选中数量 = %d, want 2", fx.app.lib.chosen.PeekLen())
 	}
 }
 
@@ -104,7 +108,7 @@ func TestManagerReorderStoreError(t *testing.T) {
 	}
 	fx.app.reorderSnippets(fx.app.snippets, []int{0}, 2)
 
-	if fx.app.lib.err == "" {
+	if fx.app.lib.err.Peek() == "" {
 		t.Fatal("写库失败应写入错误条")
 	}
 	if got := strings.Join(appTitles(fx.app), ","); got != before {
@@ -120,7 +124,7 @@ func TestReorderGroupsStoreError(t *testing.T) {
 	}
 	fx.app.reorderGroups([]int{1}, 0)
 
-	if fx.app.lib.err == "" {
+	if fx.app.lib.err.Peek() == "" {
 		t.Fatal("写库失败应写入错误条")
 	}
 	if got := strings.Join(appGroupNames(fx.app), ","); got != before {
@@ -132,7 +136,7 @@ func TestManagerReorderGroups(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	living, ok := tt.Find("生活")
 	if !ok || living.X >= 232 {
@@ -147,25 +151,26 @@ func TestManagerReorderGroups(t *testing.T) {
 	if got := strings.Join(appGroupNames(fx.app), ","); got != "生活,工作" {
 		t.Fatalf("拖动后分组顺序 = %v, want [生活 工作]", got)
 	}
-	if fx.app.editor != nil {
+	if fx.app.editor.Peek() != nil {
 		t.Fatal("拖动分组不应打开编辑侧边页")
 	}
-	if fx.app.lib.filter.Scope != scopeAll {
-		t.Fatalf("拖动分组改变了列表筛选: %+v", fx.app.lib.filter)
+	if fx.app.lib.scope.Peek() != scopeAll {
+		t.Fatalf("拖动分组改变了列表筛选: %+v", fx.app.libFilterPeek())
 	}
 
 	// The panel opens on the new first group, and its cycle follows the
 	// stored order.
 	fx.app.ShowOverlay()
-	if fx.app.overlay.filter.Scope != scopeGroup ||
-		fx.app.overlay.filter.GroupID == nil || *fx.app.overlay.filter.GroupID != fx.groupB {
-		t.Fatalf("面板默认分组 = %+v, want 生活", fx.app.overlay.filter)
+	f := fx.app.overlayFilterPeek()
+	if f.Scope != scopeGroup || f.GroupID == nil || *f.GroupID != fx.groupB {
+		t.Fatalf("面板默认分组 = %+v, want 生活", f)
 	}
 	ttOverlay := ui.NewTester(fx.app.OverlayView, 560, 380)
-	ttOverlay.TypeKey(0, ui.KeyBracketRight, "]")
-	if fx.app.overlay.filter.Scope != scopeGroup ||
-		fx.app.overlay.filter.GroupID == nil || *fx.app.overlay.filter.GroupID != fx.groupA {
-		t.Fatalf("] 后应切到工作分组: %+v", fx.app.overlay.filter)
+	defer ttOverlay.Close()
+	ttOverlay.Type("]")
+	f = fx.app.overlayFilterPeek()
+	if f.Scope != scopeGroup || f.GroupID == nil || *f.GroupID != fx.groupA {
+		t.Fatalf("] 后应切到工作分组: %+v", f)
 	}
 }
 
@@ -173,7 +178,7 @@ func TestManagerSidebarGroupClick(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	rect, ok := tt.Find("生活")
 	if !ok || rect.X >= 232 {
@@ -182,9 +187,9 @@ func TestManagerSidebarGroupClick(t *testing.T) {
 	if err := tt.Click("生活"); err != nil {
 		t.Fatalf("click 生活: %v", err)
 	}
-	if fx.app.lib.filter.Scope != scopeGroup ||
-		fx.app.lib.filter.GroupID == nil || *fx.app.lib.filter.GroupID != fx.groupB {
-		t.Fatalf("点击分组后筛选 = %+v, want 生活", fx.app.lib.filter)
+	f := fx.app.libFilterPeek()
+	if f.Scope != scopeGroup || f.GroupID == nil || *f.GroupID != fx.groupB {
+		t.Fatalf("点击分组后筛选 = %+v, want 生活", f)
 	}
 }
 
@@ -205,19 +210,19 @@ func appTitles(a *App) []string {
 }
 
 func dragRow(tt *ui.Tester, fromX, fromY, toX, toY float32) {
-	tt.Press(fromX, fromY)
+	tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 	for k := 1; k <= 4; k++ {
 		f := float32(k) / 4
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.MoveTo(ui.Point{X: fromX + (toX-fromX)*f, Y: fromY + (toY-fromY)*f})
 	}
-	tt.Release(toX, toY)
+	tt.Release(ui.Point{X: toX, Y: toY})
 }
 
 func TestManagerCreateEditDelete(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	if err := tt.Click("新建"); err != nil {
 		t.Fatalf("click 新建: %v", err)
@@ -248,12 +253,13 @@ func TestManagerCreateEditDelete(t *testing.T) {
 		t.Fatal("cancel must keep the snippet")
 	}
 
-	if err := tt.Click("周报模板"); err != nil {
-		t.Fatalf("click row: %v", err)
+	rowRect, ok := tt.Find("周报模板")
+	if !ok {
+		t.Fatalf("row 周报模板 not found: %v", tt.Texts())
 	}
-	if err := tt.Click("周报模板"); err != nil {
-		t.Fatalf("double click row: %v", err)
-	}
+	pt := ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y + rowRect.H/2}
+	tt.ClickCount(pt, 1)
+	tt.ClickCount(pt, 2)
 	if !tt.HasText("编辑预设文本") {
 		t.Fatalf("double click did not open the editor: %v", tt.Texts())
 	}
@@ -293,7 +299,7 @@ func TestManagerSidebarGroupsMany(t *testing.T) {
 	}
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	first, ok := tt.Find("分组01")
 	if !ok || first.X >= 232 {
@@ -310,7 +316,7 @@ func TestManagerSidebarGroupsMany(t *testing.T) {
 
 	// The sidebar scrolls to the end of the group list.
 	if last.Y+last.H > 640 {
-		tt.Scroll(100, 560, 0, 2000)
+		tt.Scroll(ui.Point{X: 100, Y: 560}, 0, 2000)
 		tt.Frame()
 		last, ok = tt.Find("分组20")
 	}
@@ -322,9 +328,9 @@ func TestManagerSidebarGroupsMany(t *testing.T) {
 func TestManagerFiltersAndSettings(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
-	fx.app.lib.filter = FilterState{Scope: scopeGroup, GroupID: &fx.groupA}
+	fx.app.setLibFilter(FilterState{Scope: scopeGroup, GroupID: &fx.groupA})
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 	if !tt.HasText("Greeting") || !tt.HasText("Mixed") {
 		t.Fatalf("group filter missing rows: %v", tt.Texts())
 	}
@@ -343,8 +349,8 @@ func TestManagerFiltersAndSettings(t *testing.T) {
 	if err := tt.Click("Ctrl+Alt+Q"); err != nil {
 		t.Fatalf("choose taken hotkey: %v", err)
 	}
-	if fx.app.lib.err == "" || !strings.Contains(fx.app.lib.err, "注册失败") {
-		t.Fatalf("taken hotkey error missing: %q", fx.app.lib.err)
+	if msg := fx.app.lib.err.Peek(); msg == "" || !strings.Contains(msg, "注册失败") {
+		t.Fatalf("taken hotkey error missing: %q", msg)
 	}
 	if fx.app.saved != "Alt+Space" {
 		t.Fatalf("failed switch changed saved value: %q", fx.app.saved)
@@ -359,8 +365,8 @@ func TestManagerFiltersAndSettings(t *testing.T) {
 	if err := tt.Click("Alt+Q"); err != nil {
 		t.Fatalf("click current hotkey: %v", err)
 	}
-	if fx.app.lib.err != "" {
-		t.Fatalf("clicking the current hotkey set an error: %q", fx.app.lib.err)
+	if msg := fx.app.lib.err.Peek(); msg != "" {
+		t.Fatalf("clicking the current hotkey set an error: %q", msg)
 	}
 }
 
@@ -368,7 +374,7 @@ func TestSettingsShowUngrouped(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("click 设置: %v", err)
@@ -405,7 +411,7 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	fx := newFixture(t)
 	fx.app.ShowManager(false)
 	tt := ui.NewTester(fx.app.ManagerView, 960, 640)
-	tt.SetSize(960, 640)
+	defer tt.Close()
 
 	if err := tt.Click("新建分组"); err != nil {
 		t.Fatalf("click 新建分组: %v", err)
@@ -420,7 +426,7 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if !ok {
 		t.Fatalf("group text not found: %v", tt.Texts())
 	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
 	if err := tt.Click("重命名分组"); err != nil {
 		t.Fatalf("click 重命名分组: %v", err)
@@ -436,7 +442,7 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if !ok {
 		t.Fatalf("renamed group text not found: %v", tt.Texts())
 	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
 	if err := tt.Click("删除分组"); err != nil {
 		t.Fatalf("click 删除分组: %v", err)
@@ -444,7 +450,7 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if !tt.HasText("「项目改」下的预设文本将变为未分组，且不可撤销。") {
 		t.Fatalf("group confirmation missing: %v", tt.Texts())
 	}
-	tt.Move(600, 300)
+	tt.MoveTo(ui.Point{X: 600, Y: 300})
 	tt.Frame()
 	if err := tt.Click("删除分组"); err != nil {
 		t.Fatalf("confirm group delete: %v", err)
@@ -465,12 +471,12 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if !ok {
 		t.Fatalf("tag text not found: %v", tt.Texts())
 	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
 	if err := tt.Click("删除标签"); err != nil {
 		t.Fatalf("click 删除标签: %v", err)
 	}
-	tt.Move(600, 300)
+	tt.MoveTo(ui.Point{X: 600, Y: 300})
 	tt.Frame()
 	if err := tt.Click("删除标签"); err != nil {
 		t.Fatalf("confirm tag delete: %v", err)

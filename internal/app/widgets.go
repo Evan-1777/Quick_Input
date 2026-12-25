@@ -5,147 +5,200 @@ import (
 	"strings"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // iconButton is a 28x28 toolbar icon button (ui-design-mono 01 §8).
 // Transparent at rest, shifting to interactiveHover on hover.
-func iconButton(c *ui.Context, p palette, glyph *ui.SVG, label string) ui.Element {
-	b := ui.Button(c, "").Label(label).Tooltip(label).
-		Size(28, 28).Padding(0).Radius(radiusCtrl).
-		Background(ui.Transparent).Border(0, ui.Transparent).TextColor(p.Text)
-	b.Children(func() { ui.Icon(c, glyph).FontSize(15) })
-	if b.Hovered() {
-		b.Background(p.Hover)
-	}
-	return b
+func iconButton(glyph *ui.SVG, label string, onClick func()) ui.Element {
+	return ui.Button("").Label(label).Tooltip(label).Style(
+		s.Width(28), s.Height(28), s.Padding(0), s.Radius(radiusCtrl),
+		s.Background(s.Transparent), s.BorderWidth(0), s.TextColor(mono.Text),
+		s.Hover(s.Background(mono.Hover)),
+	).OnClick(onClick).Children(func() {
+		ui.Icon(glyph).Style(s.FontSize(15))
+	})
 }
 
-func actionButton(c *ui.Context, glyph *ui.SVG, iconColor ui.Color, label string, primary bool, bg, hover, border, text ui.Color) ui.Element {
+func actionButton(glyph *ui.SVG, iconColor s.Color, label string, primary bool, bg, hover, border, text s.Color, onClick func()) ui.Element {
 	var b ui.Element
 	if primary {
-		b = ui.PrimaryButton(c, "")
+		b = ui.PrimaryButton("")
 	} else {
-		b = ui.Button(c, "")
+		b = ui.Button("")
 	}
-	b.Radius(radiusCtrl).Height(28).Padding(0, 12).Gap(6).
-		Background(bg).TextColor(text)
-	if border != ui.Transparent {
-		b.Border(1, border)
+	bw := float32(0)
+	if border != s.Transparent {
+		bw = 1
+	}
+	hoverAttrs := s.Of(s.Background(hover))
+	if primary {
+		hoverAttrs = s.Of(s.Background(hover), s.TextColor(text))
+	}
+	return b.Style(
+		s.Radius(radiusCtrl), s.Height(28), s.Padding(0, 12), s.Gap(6),
+		s.Background(bg), s.TextColor(text),
+		s.BorderWidth(bw), s.BorderColor(border),
+		s.Hover(hoverAttrs),
+	).OnClick(onClick).Children(func() {
+		if glyph != nil {
+			ui.Icon(glyph).Style(s.FontSize(14), s.TextColor(iconColor))
+		}
+		ui.Text(label).Style(s.FontSize(13), s.SingleLine(true))
+	})
+}
+
+func actionButtonFn(glyphFn func() *ui.SVG, iconColor s.Color, labelFn func() string, primary bool, bg, hover, border, text s.Color, onClick func()) ui.Element {
+	var b ui.Element
+	if primary {
+		b = ui.PrimaryButton("")
 	} else {
-		b.Border(0, ui.Transparent)
+		b = ui.Button("")
 	}
-	if b.Hovered() {
-		if hover != ui.Transparent {
-			b.Background(hover)
-		}
-		if primary {
-			b.TextColor(text)
-		}
+	bw := float32(0)
+	if border != s.Transparent {
+		bw = 1
 	}
-	b.Children(func() {
-		if glyph != nil {
-			ui.Icon(c, glyph).FontSize(14).TextColor(iconColor)
-		}
-		ui.Text(c, label).FontSize(13).SingleLine()
+	hoverAttrs := s.Of(s.Background(hover))
+	if primary {
+		hoverAttrs = s.Of(s.Background(hover), s.TextColor(text))
+	}
+	return b.Style(
+		s.Radius(radiusCtrl), s.Height(28), s.Padding(0, 12), s.Gap(6),
+		s.Background(bg), s.TextColor(text),
+		s.BorderWidth(bw), s.BorderColor(border),
+		s.Hover(hoverAttrs),
+	).OnClick(onClick).Children(func() {
+		ui.Icon(glyphFn).Style(s.FontSize(14), s.TextColor(iconColor))
+		ui.Text(labelFn).Style(s.FontSize(13), s.SingleLine(true))
 	})
-	return b
 }
 
-func primaryButton(c *ui.Context, p palette, glyph *ui.SVG, label string) ui.Element {
-	return actionButton(c, glyph, p.OnAccent, label, true, p.Accent, p.AccentHover, ui.Transparent, p.OnAccent)
+func primaryButton(glyph *ui.SVG, label string, onClick func()) ui.Element {
+	return actionButton(glyph, mono.OnAccent, label, true, mono.Accent, mono.AccentHover, s.Transparent, mono.OnAccent, onClick)
 }
 
-func secondaryButton(c *ui.Context, p palette, glyph *ui.SVG, label string) ui.Element {
-	return actionButton(c, glyph, p.TextSecondary, label, false, p.Elevated, p.Hover, p.BorderDefault, p.Text)
+func secondaryButton(glyph *ui.SVG, label string, onClick func()) ui.Element {
+	return actionButton(glyph, mono.TextSecondary, label, false, mono.Elevated, mono.Hover, mono.BorderDefault, mono.Text, onClick)
 }
 
-func ghostButton(c *ui.Context, p palette, label string) ui.Element {
-	return actionButton(c, nil, ui.Transparent, label, false, ui.Transparent, p.Hover, ui.Transparent, p.Text)
+func ghostButton(label string, onClick func()) ui.Element {
+	return actionButton(nil, s.Transparent, label, false, s.Transparent, mono.Hover, s.Transparent, mono.Text, onClick)
 }
 
-func dangerButton(c *ui.Context, p palette, label string) ui.Element {
-	b := actionButton(c, nil, ui.Transparent, label, false, p.DangerSoft, ui.Transparent, ui.Transparent, p.Danger)
-	if b.Hovered() {
-		b.Border(1, p.DangerBorder)
-	}
-	return b
-}
-
-func chip(c *ui.Context, label string, bg, border, text ui.Color, fontSize, padX, radius float32, glyph *ui.SVG) ui.Element {
-	box := ui.Row(c).Height(20).Padding(0, padX).Gap(4).Radius(radius).
-		Background(bg).AlignItems(ui.Center)
-	if border != ui.Transparent {
-		box.Border(1, border)
-	}
-	box.Children(func() {
-		if glyph != nil {
-			ui.Icon(c, glyph).FontSize(11).TextColor(text)
-		}
-		ui.Text(c, label).FontSize(fontSize).TextColor(text).SingleLine()
+func dangerButton(label string, onClick func()) ui.Element {
+	return ui.Button("").Style(
+		s.Radius(radiusCtrl), s.Height(28), s.Padding(0, 12), s.Gap(6),
+		s.Background(mono.DangerSoft), s.TextColor(mono.Danger),
+		s.BorderWidth(0), s.BorderColor(mono.DangerBorder),
+		s.Hover(s.BorderWidth(1), s.BorderColor(mono.DangerBorder)),
+	).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(s.FontSize(13), s.SingleLine(true))
 	})
-	return box
 }
 
-func metaBadge(c *ui.Context, p palette, label string) ui.Element {
-	return chip(c, label, p.Subtle, p.BorderSubtle, p.TextSecondary, 11.5, 8, radiusPill, nil)
+func chip(label string, bg, border, text s.Color, fontSize, padX, radius float32, glyph *ui.SVG) ui.Element {
+	bw := float32(0)
+	if border != s.Transparent {
+		bw = 1
+	}
+	return ui.Row().Style(
+		s.Height(20), s.Padding(0, padX), s.Gap(4), s.Radius(radius),
+		s.Background(bg), s.Align(s.Center),
+		s.BorderWidth(bw), s.BorderColor(border),
+	).Children(func() {
+		if glyph != nil {
+			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(text))
+		}
+		ui.Text(label).Style(s.FontSize(fontSize), s.TextColor(text), s.SingleLine(true))
+	})
 }
 
-func varBadge(c *ui.Context, p palette, label string, onSelected bool) ui.Element {
+func metaBadge(label string) ui.Element {
+	return chip(label, mono.Subtle, mono.BorderSubtle, mono.TextSecondary, 11.5, 8, radiusPill, nil)
+}
+
+func varBadge(label string, onSelected bool) ui.Element {
 	if label == "" {
 		return ui.Element{}
 	}
-	bg, border := p.AccentSoft, ui.Transparent
+	bg, border := mono.AccentSoft, s.Transparent
 	if onSelected {
-		bg, border = p.Elevated, p.BorderDefault
+		bg, border = mono.Elevated, mono.BorderDefault
 	}
-	return chip(c, label, bg, border, p.AccentText, 11, 7, radiusPill, iconBraces)
+	return chip(label, bg, border, mono.AccentText, 11, 7, radiusPill, iconBraces)
 }
 
-func kbdChip(c *ui.Context, p palette, label string) ui.Element {
-	return chip(c, label, p.Panel, p.BorderDefault, p.TextSecondary, 11, 6, radiusThumb, nil)
+func varBadgeReactive(label string, onSelected func() bool) ui.Element {
+	if label == "" {
+		return ui.Element{}
+	}
+	return ui.Row().Style(
+		s.Height(20), s.Padding(0, 7), s.Gap(4), s.Radius(radiusPill),
+		s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			if onSelected() {
+				return s.Of(s.Background(mono.Elevated), s.BorderWidth(1), s.BorderColor(mono.BorderDefault))
+			}
+			return s.Of(s.Background(mono.AccentSoft), s.BorderWidth(0))
+		}),
+	).Children(func() {
+		ui.Icon(iconBraces).Style(s.FontSize(11), s.TextColor(mono.AccentText))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(mono.AccentText), s.SingleLine(true))
+	})
 }
 
-func tagPillToggle(c *ui.Context, p palette, on *bool, label string, height, padX, fontSize float32, restBorder ui.Color) ui.Element {
-	tg := ui.Toggle(c, on, label).Height(height).Radius(radiusPill).
-		Padding(0, padX).FontSize(fontSize)
-	if *on {
-		tg.Background(p.AccentSoft).Border(1, p.BorderStrong).TextColor(p.AccentText)
-	} else {
-		tg.Background(p.Subtle).Border(1, restBorder).TextColor(p.TextSecondary)
-	}
-	return tg
+func kbdChip(label string) ui.Element {
+	return chip(label, mono.Panel, mono.BorderDefault, mono.TextSecondary, 11, 6, radiusThumb, nil)
+}
+
+func tagPillToggle(active func() bool, label string, height, padX, fontSize float32, restBorder s.Color, onToggle func()) ui.Element {
+	return ui.Button("").Label(label).Style(
+		s.Height(height), s.Radius(radiusPill),
+		s.Padding(0, padX), s.FontSize(fontSize),
+		s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			if active() {
+				return s.Of(s.Background(mono.AccentSoft), s.BorderColor(mono.BorderStrong), s.TextColor(mono.AccentText))
+			}
+			return s.Of(s.Background(mono.Subtle), s.BorderColor(restBorder), s.TextColor(mono.TextSecondary))
+		}),
+	).OnClick(onToggle).Children(func() {
+		ui.Text(label).Style(s.FontSize(fontSize), s.SingleLine(true))
+	})
 }
 
 // infoTip renders the circular "!" trigger with a hover/focus card.
 // Light mode uses the subtle float shadow; dark mode relies on surface elevation
 // and border without shadow (ui-design-mono 01 §3).
-func infoTip(c *ui.Context, p palette, label string, lines [][2]string) ui.Element {
-	anchor := ui.Button(c, "").Label(label).
-		Size(18, 18).Padding(0).Radius(radiusPill).
-		Background(p.Subtle).Border(1, p.BorderDefault).TextColor(p.TextSecondary)
-	anchor.Children(func() {
-		ui.Text(c, "!").FontSize(11).Bold().TextColor(p.TextSecondary).SingleLine()
+func infoTip(label string, lines [][2]string) ui.Element {
+	anchor := ui.Button("").Label(label).Style(
+		s.Width(18), s.Height(18), s.Padding(0), s.Radius(radiusPill),
+		s.Background(mono.Subtle), s.BorderWidth(1), s.BorderColor(mono.BorderDefault),
+		s.TextColor(mono.TextSecondary),
+		s.Hover(s.Background(mono.Hover), s.BorderColor(mono.BorderStrong), s.TextColor(mono.Text)),
+	).Children(func() {
+		ui.Text("!").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(mono.TextSecondary), s.SingleLine(true))
 	})
-	if anchor.Hovered() {
-		anchor.Background(p.Hover).Border(1, p.BorderStrong).TextColor(p.Text)
-	}
-	ui.TooltipBase(c, anchor, func(tip ui.Element) {
-		tip.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).Margin(6, 0, 0, 0)
-		tip.Width(304).Padding(12, 14).Radius(radiusCard).
-			Background(p.Elevated).Border(1, p.BorderDefault)
-		if !p.Dark {
-			tip.Shadow(0, 4, 16, 0, ui.RGBA(26, 29, 35, 0.09))
-		}
-		tip.Children(func() {
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, label).FontSize(12).Bold().TextColor(p.Text).SingleLine()
+	ui.TooltipBase(anchor, label, func(tip ui.Element) {
+		tip.Style(
+			s.Width(304), s.Padding(12, 14), s.Radius(radiusCard),
+			s.Background(mono.Elevated), s.BorderWidth(1), s.BorderColor(mono.BorderDefault),
+			s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: mono.FloatShadow}),
+		).Children(func() {
+			ui.Column().Style(s.Gap(6)).Children(func() {
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.Text), s.SingleLine(true))
 				for _, line := range lines {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, line[0]).FontSize(11.5).Bold().
-							TextColor(p.AccentText).Width(84).SingleLine()
-						ui.Text(c, line[1]).FontSize(11.5).
-							TextColor(p.TextSecondary).Grow(1).SingleLine()
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(line[0]).Style(
+							s.FontSize(11.5), s.FontWeight(s.Bold),
+							s.TextColor(mono.AccentText), s.Width(84), s.SingleLine(true),
+						)
+						ui.Text(line[1]).Style(
+							s.FontSize(11.5), s.TextColor(mono.TextSecondary),
+							s.Grow(1), s.SingleLine(true),
+						)
 					})
 				}
 			})
@@ -154,21 +207,21 @@ func infoTip(c *ui.Context, p palette, label string, lines [][2]string) ui.Eleme
 	return anchor
 }
 
-func sectionHeader(c *ui.Context, p palette, label, addLabel string, onAdd func()) {
-	ui.Row(c).Height(28).Padding(0, 8).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(12).Bold().TextColor(p.TextMuted).Grow(1).SingleLine()
+func sectionHeader(label, addLabel string, onAdd func()) {
+	ui.Row().Style(s.Height(28), s.Padding(0, 8), s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.TextMuted), s.Grow(1), s.SingleLine(true))
 		if addLabel != "" && onAdd != nil {
-			if iconButton(c, p, iconPlus, addLabel).Size(22, 22).Clicked() {
-				onAdd()
-			}
+			iconButton(iconPlus, addLabel, onAdd).Style(s.Width(22), s.Height(22))
 		}
 	})
 }
 
-func countText(c *ui.Context, p palette, n int) {
-	if n > 0 {
-		ui.Text(c, strconv.Itoa(n)).FontSize(12).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-	}
+func countText(n func() int) {
+	ui.Show(func() bool { return n() > 0 }, func() {
+		ui.Text(func() string { return strconv.Itoa(n()) }).Style(
+			s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(mono.TextMuted), s.SingleLine(true),
+		)
+	})
 }
 
 // preview flattens text to one line, stopping after maxRunes.

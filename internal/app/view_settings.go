@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,78 +17,82 @@ var hotkeyOptions = []string{
 }
 
 // settingsView renders preferences inside the enclosed right workspace.
-func (a *App) settingsView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().Background(p.Elevated).Children(func() {
-		ui.Row(c).Height(40).Padding(0, 16).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).Children(func() {
-			if iconButton(c, p, iconChevronLeft, "返回").Clicked() {
-				a.lib.page = pageList
-			}
-			ui.Text(c, "设置").FontSize(14).Bold().TextColor(p.Text)
+func (a *App) settingsView() {
+	ui.Column().Style(styleFill, s.Background(mono.Elevated)).Children(func() {
+		ui.Row().Style(
+			s.Height(40), s.Padding(0, 16), s.Gap(8), styleRowCenter, styleBorderBottom,
+		).Children(func() {
+			iconButton(iconChevronLeft, "返回", func() {
+				a.lib.page.Set(pageList)
+			})
+			ui.Text("设置").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(mono.Text))
 		})
 
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(540).Margin(28, ui.Auto).Gap(20).Children(func() {
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Text(c, "唤出快捷键").FontSize(12).Bold().TextColor(p.TextMuted)
-					ui.Column(c).Radius(radiusCard).Background(p.Subtle).
-						Border(1, p.BorderSubtle).Clip().Children(func() {
+		ui.ScrollView().Style(s.Grow(1)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.MaxWidth(540), s.Margin(28, s.AutoMargin), s.Gap(20),
+			).Children(func() {
+				ui.Column().Style(s.Gap(8)).Children(func() {
+					ui.Text("唤出快捷键").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.TextMuted))
+					ui.Column().Style(styleSubtleCard, s.Overflow(s.Clip)).Children(func() {
 						for i, spec := range hotkeyOptions {
-							a.hotkeyRow(c, p, spec, i == len(hotkeyOptions)-1)
+							a.hotkeyRow(spec, i == len(hotkeyOptions)-1)
 						}
 					})
 				})
 
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Text(c, "快捷面板").FontSize(12).Bold().TextColor(p.TextMuted)
-					ui.Row(c).Height(48).Padding(0, 16).Gap(8).AlignItems(ui.Center).
-						Radius(radiusCard).Background(p.Subtle).Border(1, p.BorderSubtle).
-						Children(func() {
-							ui.Text(c, "显示未分组").FontSize(13.5).TextColor(p.Text).Grow(1)
-							on := a.showUngrouped
-							if ui.Switch(c, &on).Label("显示未分组开关").Changed() {
-								a.lib.err = ""
-								a.report(a.SetShowUngrouped(on))
-							}
+				ui.Column().Style(s.Gap(8)).Children(func() {
+					ui.Text("快捷面板").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.TextMuted))
+					ui.Row().Style(
+						s.Height(48), s.Padding(0, 16), s.Gap(8), styleRowCenter, styleSubtleCard,
+					).Children(func() {
+						ui.Text("显示未分组").Style(s.FontSize(13.5), s.TextColor(mono.Text), s.Grow(1))
+						ui.Switch(a.showUngroupedSig, "显示未分组开关").OnChange(func() {
+							a.lib.err.Set("")
+							a.report(a.SetShowUngrouped(a.showUngroupedSig.Peek()))
 						})
+					})
 				})
 
-				if a.lib.err != "" {
-					ui.Text(c, a.lib.err).FontSize(12).TextColor(p.Danger).Wrap()
-				}
+				ui.Show(func() bool { return a.lib.err.Get() != "" }, func() {
+					ui.Text(a.lib.err).Style(s.FontSize(12), s.TextColor(mono.Danger))
+				})
 			})
 		})
 	})
 }
 
-func (a *App) hotkeyRow(c *ui.Context, p palette, spec string, last bool) {
-	selected := a.saved == spec
-	row := ui.Button(c, "").Label(spec).Height(44).Padding(0, 16).Gap(6).
-		Radius(0).Background(ui.Transparent).Border(0, ui.Transparent).AlignItems(ui.Center)
-	switch {
-	case selected:
-		row.Background(p.AccentSoft)
-	case row.Hovered():
-		row.Background(p.Hover)
+func (a *App) hotkeyRow(spec string, last bool) {
+	borderBottom := float32(1)
+	if last {
+		borderBottom = 0
 	}
-	if !last {
-		row.BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle)
-	}
-	row.Children(func() {
+	selected := func() bool { return a.savedSig.Get() == spec }
+	ui.Button("").Label(spec).Style(
+		s.Height(44), s.Padding(0, 16), s.Gap(6), s.Radius(0),
+		s.BorderWidth(0, 0, borderBottom, 0), s.BorderColor(mono.BorderSubtle),
+		s.Align(s.Center), s.Justify(s.Start),
+		s.Dynamic(func() s.Attr {
+			if selected() {
+				return s.Background(mono.AccentSoft)
+			}
+			return s.Background(s.Transparent)
+		}),
+		s.Hover(s.Background(mono.Hover)),
+	).OnClick(func() {
+		a.lib.err.Set("")
+		a.report(a.SetHotkey(spec))
+	}).Children(func() {
 		parts := strings.Split(spec, "+")
 		for i, part := range parts {
-			kbdChip(c, p, part)
+			kbdChip(part)
 			if i < len(parts)-1 {
-				ui.Text(c, "+").FontSize(11).TextColor(p.TextMuted)
+				ui.Text("+").Style(s.FontSize(11), s.TextColor(mono.TextMuted))
 			}
 		}
-		ui.Spacer(c)
-		if selected {
-			ui.Icon(c, iconCheck).FontSize(15).TextColor(p.AccentText)
-		}
+		ui.Spacer()
+		ui.Show(selected, func() {
+			ui.Icon(iconCheck).Style(s.FontSize(15), s.TextColor(mono.AccentText))
+		})
 	})
-	if row.Clicked() {
-		a.lib.err = ""
-		a.report(a.SetHotkey(spec))
-	}
 }

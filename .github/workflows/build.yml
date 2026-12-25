@@ -51,12 +51,29 @@ jobs:
       - name: MyGo vet
         run: go tool mygo vet
 
-      - name: Cross-compile check (windows/amd64)
+      - name: Cross-compile check (windows/amd64 with MyGo UIA patch)
         env:
           CGO_ENABLED: "0"
           GOOS: windows
           GOARCH: amd64
-        run: go build ./...
+        run: |
+          set -euo pipefail
+          go mod download github.com/egoist/mygo
+          MYGO_DIR="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)"
+          PATCH_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$PATCH_ROOT"' EXIT
+          cp -R "$MYGO_DIR" "$PATCH_ROOT/mygo"
+          chmod -R u+w "$PATCH_ROOT/mygo"
+          git -C "$PATCH_ROOT/mygo" apply --check "$GITHUB_WORKSPACE/patches/mygo-uia-reentry.patch"
+          git -C "$PATCH_ROOT/mygo" apply "$GITHUB_WORKSPACE/patches/mygo-uia-reentry.patch"
+          cat > "$PATCH_ROOT/go.work" <<EOF
+          go 1.27.3
+
+          use $GITHUB_WORKSPACE
+
+          replace github.com/egoist/mygo => $PATCH_ROOT/mygo
+          EOF
+          GOWORK="$PATCH_ROOT/go.work" go build ./...
 
   windows:
     name: Build Windows Release
@@ -71,6 +88,26 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Apply temporary MyGo UIA reentry patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          go mod download github.com/egoist/mygo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mygoDir = (go list -m -f '{{.Dir}}' github.com/egoist/mygo).Trim()
+          if (-not $mygoDir) { throw "无法定位 github.com/egoist/mygo 模块目录" }
+          $patchDir = Join-Path $env:RUNNER_TEMP "mygo-patched"
+          if (Test-Path $patchDir) { Remove-Item -Recurse -Force $patchDir }
+          Copy-Item -Recurse -Force $mygoDir $patchDir
+          Get-ChildItem -Path $patchDir -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
+          $patchFile = (Resolve-Path "patches/mygo-uia-reentry.patch").Path
+          git -C $patchDir apply --check $patchFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $patchDir apply $patchFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go mod edit -replace="github.com/egoist/mygo=$patchDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows platform tests
         run: go test -count=1 ./internal/platform/...

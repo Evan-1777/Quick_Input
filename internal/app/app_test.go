@@ -27,13 +27,13 @@ func TestShowUngroupedSetting(t *testing.T) {
 		t.Fatal("设置未跨应用实例生效")
 	}
 
-	a.overlay.filter = FilterState{Scope: scopeUngrouped, Keyword: "x", TagIDs: []int64{7}}
+	a.setOverlayFilter(FilterState{Scope: scopeUngrouped, Keyword: "x", TagIDs: []int64{7}})
 	if err := a.SetShowUngrouped(false); err != nil {
 		t.Fatalf("关闭显示未分组: %v", err)
 	}
-	if a.showUngrouped || a.overlay.filter.Scope != scopeAll ||
-		a.overlay.filter.Keyword != "" || a.overlay.filter.TagIDs != nil {
-		t.Fatalf("关闭后筛选未重置: %+v", a.overlay.filter)
+	f := a.overlayFilterPeek()
+	if a.showUngrouped || f.Scope != scopeAll || f.Keyword != "" || len(f.TagIDs) != 0 {
+		t.Fatalf("关闭后筛选未重置: %+v", f)
 	}
 
 	if err := st.Close(); err != nil {
