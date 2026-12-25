@@ -1,49 +1,55 @@
 package app
 
 import (
-	"strings"
+	"slices"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"quick-input/internal/store"
 )
 
-// OverlayView builds the 560x380 quick panel. The search input keeps the
-// focus; Up/Down/Enter/Escape go through it or the root's single fallback
-// path, never a second keyboard handler in the list.
+// OverlayView builds the 580x420 command palette following ui-design-mono v0.4.0,
+// switching between search mode and inline variable fill-in mode.
 func (a *App) OverlayView(c *ui.Context) {
-	t := useMD3(c)
-	p := mdColors(t)
+	_, p := useTheme(c)
+	ui.Column(c).Fill().Background(p.Elevated).Radius(radiusCard).
+		Border(1, p.BorderDefault).Clip().Children(func() {
+		if a.overlay.filling != nil {
+			a.overlayFillView(c, p, a.overlay.filling)
+			return
+		}
+		a.overlaySearchView(c, p)
+	})
+}
+
+func (a *App) overlaySearchView(c *ui.Context, p palette) {
 	if a.consumeGroupBrackets() {
-		a.overlay.chosen = 0
-		a.overlay.list.ScrollTo(0, ui.Start)
+		a.resetOverlayCursor()
 	}
-	items := a.filteredSnippets(a.overlay.filter)
-	if !a.showUngrouped {
-		items = groupedOnly(items)
-	}
-	if a.overlay.chosen >= len(items) {
-		a.overlay.chosen = max(len(items)-1, 0)
-	}
-	if a.overlay.chosen < 0 {
-		a.overlay.chosen = 0
-	}
+	items := a.cachedFilter(&a.overlay.cache, a.overlay.filter, a.showUngrouped)
+	a.overlay.chosen = min(max(a.overlay.chosen, 0), max(len(items)-1, 0))
 
 	a.overlay.list.Key = func(i int) any { return items[i].ID }
 	a.overlay.list.Label = func(i int) string { return items[i].Title }
 
-	root := ui.Column(c).Fill().Background(p.Surface).Radius(radiusSheet).Clip()
-	root.Children(func() {
-		a.overlaySearch(c, t, items)
-		a.overlayBody(c, t, p, items)
+	a.overlaySearchBar(c, p, items)
+	if len(a.groups) > 0 || a.showUngrouped {
+		a.overlayScopeBar(c, p)
+	}
+	if len(a.tags) > 0 {
+		a.overlayTagBar(c, p)
+	}
+	ui.List(c, &a.overlay.list, len(items), func(i int) {
+		a.overlayRow(c, p, items, i)
+	}).Grow(1).Padding(8, 8).Children(func() {
+		if len(items) == 0 {
+			a.overlayEmpty(c, p)
+		}
 	})
+	a.overlayFooter(c, p, len(items))
 }
 
-// consumeGroupBrackets reads [ and ] (half-width or full-width) out of the
-// bound keyword and turns them into group steps. MyGo's OnTextKey sees only
-// keys that type no text, so a bracket reaches the input before this runs;
-// stripping it here keeps the list and the field in step. Brackets cannot
-// be searched for.
 func (a *App) consumeGroupBrackets() bool {
 	keyword, step := splitBrackets(a.overlay.filter.Keyword)
 	if keyword == a.overlay.filter.Keyword {
@@ -56,99 +62,146 @@ func (a *App) consumeGroupBrackets() bool {
 	return true
 }
 
-func (a *App) overlaySearch(c *ui.Context, t *ui.Theme, items []store.Snippet) {
-	row := ui.Row(c).Height(44).Padding(0, 12).Gap(8).
-		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	row.Children(func() {
-		ui.Icon(c, iconSearch).FontSize(16).TextColor(t.TextMuted)
-		in := ui.TextInput(c, &a.overlay.filter.Keyword).
-			Grow(1).FontSize(13).Radius(radiusField).Background(ui.Transparent).Border(0, ui.Transparent).
-			Placeholder("搜索文本或内容").AutoFocus().Bind(&a.overlay.search)
-		in.OnTextKey(func(k ui.TextKey) bool {
-			switch {
-			case k.Key == ui.KeyUp || k.Key == ui.KeyDown:
-				if len(items) == 0 {
+func (a *App) overlaySearchBar(c *ui.Context, p palette, items []store.Snippet) {
+	ui.Row(c).Height(48).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+		Background(p.Elevated).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			ui.Icon(c, iconSearch).FontSize(16).TextColor(p.TextMuted)
+			in := ui.TextInput(c, &a.overlay.filter.Keyword).
+				Grow(1).FontSize(14).Background(ui.Transparent).Border(0, ui.Transparent).
+				Placeholder("搜索标题或内容").AutoFocus().Bind(&a.overlay.search)
+			in.OnTextKey(func(k ui.TextKey) bool {
+				switch {
+				case k.Key == ui.KeyUp || k.Key == ui.KeyDown:
+					if len(items) == 0 {
+						return true
+					}
+					step := 1
+					if k.Key == ui.KeyUp {
+						step = -1
+					}
+					a.overlay.chosen = nextIndex(a.overlay.chosen, len(items), step)
+					a.overlay.list.ScrollIntoView(a.overlay.chosen)
+					return true
+				case k.Key == ui.KeyEscape && a.overlay.filter.Keyword != "":
+					k.SetText("")
+					a.resetOverlayCursor()
 					return true
 				}
-				step := 1
-				if k.Key == ui.KeyUp {
-					step = -1
+				return false
+			})
+			if in.Changed() {
+				a.resetOverlayCursor()
+			}
+			if in.Submitted() {
+				a.chooseCurrent(items)
+			}
+			if a.overlay.filter.Keyword != "" {
+				if iconButton(c, p, iconClose, "清除搜索").Clicked() {
+					a.overlay.filter.Keyword = ""
+					a.resetOverlayCursor()
+					a.overlay.search.Focus(c)
 				}
-				a.overlay.chosen = nextIndex(a.overlay.chosen, len(items), step)
-				a.overlay.list.ScrollIntoView(a.overlay.chosen)
-				return true
-			case k.Key == ui.KeyEscape && a.overlay.filter.Keyword != "":
-				k.SetText("")
-				a.overlay.chosen = 0
-				a.overlay.list.ScrollTo(0, ui.Start)
-				return true
 			}
-			return false
 		})
-		if in.Changed() {
-			a.overlay.chosen = 0
-			a.overlay.list.ScrollTo(0, ui.Start)
-		}
-		if in.Submitted() {
-			a.insertChosen(items)
-		}
-		if a.overlay.filter.Keyword != "" {
-			if iconButton(c, iconClose, "清除搜索").Clicked() {
-				a.overlay.filter.Keyword = ""
-				a.overlay.chosen = 0
-				a.overlay.search.Focus()
-			}
-		}
-	})
 
-	// Enter when the focus left the field, and Escape when the field is
-	// empty and therefore does not consume it.
 	if !a.overlay.search.FocusWithin(c) && c.Shortcut(0, ui.KeyEnter) {
-		a.insertChosen(items)
+		a.chooseCurrent(items)
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
 		base := a.defaultOverlayScope()
 		switch {
 		case a.overlay.filter.Keyword != "":
 			a.overlay.filter.Keyword = ""
-			a.overlay.chosen = 0
-			a.overlay.list.ScrollTo(0, ui.Start)
+			a.resetOverlayCursor()
 		case !sameScope(a.overlay.filter, base) || len(a.overlay.filter.TagIDs) > 0:
 			a.overlay.filter = base
-			a.overlay.chosen = 0
-			a.overlay.list.ScrollTo(0, ui.Start)
+			a.resetOverlayCursor()
 		default:
 			a.HideOverlay()
 		}
 	}
 }
 
-func (a *App) insertChosen(items []store.Snippet) {
-	if len(items) == 0 {
-		return
-	}
-	a.insert(items[a.overlay.chosen].ID)
-}
-
-func (a *App) overlayBody(c *ui.Context, t *ui.Theme, p mdPalette, items []store.Snippet) {
-	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Grow(1).Children(func() {
-			list := ui.List(c, &a.overlay.list, len(items), func(i int) {
-				a.overlayRow(c, t, p, items, i)
-			}).Grow(1).Padding(6)
-			list.Children(func() {
-				if len(items) == 0 {
-					a.overlayEmpty(c, t, p)
-				}
+// overlayScopeBar matches the ui-design-mono CapsuleTabs proportions:
+// 28px outer rail (8px radius, 2px padding) with 24px thumb (6px radius, 1px outline).
+func (a *App) overlayScopeBar(c *ui.Context, p palette) {
+	ui.Row(c).Height(38).Padding(0, 12).AlignItems(ui.Center).
+		Background(p.Subtle).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			ui.ScrollHorizontal(c).Grow(1).Children(func() {
+				ui.Row(c).Height(28).Padding(2).Gap(2).Radius(radiusCtrl).
+					Background(p.SwitcherTrack).AlignItems(ui.Center).Children(func() {
+					for i := range a.groups {
+						g := a.groups[i]
+						a.overlayScopeTab(c, p, g.Name, scopeGroup, &g.ID)
+					}
+					a.overlayScopeTab(c, p, "全部", scopeAll, nil)
+					if a.showUngrouped {
+						a.overlayScopeTab(c, p, "未分组", scopeUngrouped, nil)
+					}
+				})
 			})
 		})
-		a.overlayFilters(c, t, p)
-	})
 }
 
-func (a *App) overlayRow(c *ui.Context, t *ui.Theme, p mdPalette, items []store.Snippet, i int) {
-	snippet := items[i]
-	row := ui.Row(c).Key(snippet.ID).Height(56).Padding(6, 10).Gap(10).Radius(radiusChip)
+func (a *App) overlayScopeTab(c *ui.Context, p palette, label, scope string, id *int64) {
+	active := sameScope(a.overlay.filter, FilterState{Scope: scope, GroupID: id})
+	tab := ui.Row(c).Height(24).Padding(0, 10).Radius(radiusThumb).AlignItems(ui.Center)
+	switch {
+	case active:
+		thumbBg := p.Elevated
+		if p.Dark {
+			thumbBg = p.Active
+		}
+		tab.Background(thumbBg).Border(1, p.SwitcherOutline)
+	case tab.Hovered():
+		tab.Background(p.Hover)
+	}
+	tab.Children(func() {
+		col := p.TextMuted
+		if active {
+			col = p.Text
+		}
+		ui.Text(c, label).FontSize(12.5).TextColor(col).SingleLine()
+	})
+	if tab.Clicked() {
+		a.overlay.filter.Scope = scope
+		a.overlay.filter.GroupID = nil
+		if scope == scopeGroup && id != nil {
+			gid := *id
+			a.overlay.filter.GroupID = &gid
+		}
+		a.resetOverlayCursor()
+		a.overlay.search.Focus(c)
+	}
+}
+
+func (a *App) overlayTagBar(c *ui.Context, p palette) {
+	ui.Row(c).Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+		Background(p.Elevated).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			ui.ScrollHorizontal(c).Grow(1).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					for _, tag := range a.tags {
+						tag := tag
+						on := slices.Contains(a.overlay.filter.TagIDs, tag.ID)
+						if tagPillToggle(c, p, &on, tag.Name, 22, 9, 11.5, p.BorderSubtle).Changed() {
+							a.overlay.filter.TagIDs = toggleID(a.overlay.filter.TagIDs, tag.ID)
+							a.resetOverlayCursor()
+							a.overlay.search.Focus(c)
+						}
+					}
+				})
+			})
+		})
+}
+
+func (a *App) overlayRow(c *ui.Context, p palette, items []store.Snippet, i int) {
+	sn := items[i]
+	m := a.metaFor(sn)
+	row := ui.Row(c).Key(sn.ID).Height(52).Padding(0, 12).Gap(10).Radius(radiusCtrl).
+		AlignItems(ui.Center)
 	if row.Hovered() && a.overlay.chosen != i {
 		a.overlay.chosen = i
 		c.Invalidate()
@@ -156,126 +209,192 @@ func (a *App) overlayRow(c *ui.Context, t *ui.Theme, p mdPalette, items []store.
 	chosen := a.overlay.chosen == i
 	switch {
 	case chosen:
-		row.Background(p.PrimaryContainer).TextColor(p.OnPrimaryContainer)
+		row.Background(p.AccentSoft)
 	case row.Hovered():
-		row.Background(p.SurfaceHigh)
+		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		ui.Column(c).Grow(1).Justify(ui.Center).Gap(2).Children(func() {
-			ui.Text(c, snippet.Title).FontSize(13).Bold().SingleLine()
-			ui.Text(c, preview(snippet.Content, 96)).FontSize(11.5).TextColor(p.OnSurfaceVariant).SingleLine()
+		ui.Column(c).Grow(1).Justify(ui.Center).Gap(3).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				title := ui.Text(c, sn.Title).FontSize(13.5).TextColor(p.Text).SingleLine()
+				if chosen {
+					title.Bold()
+				}
+				varBadge(c, p, m.badgeLabel, chosen)
+			})
+			ui.Text(c, m.preview).FontSize(12).TextColor(p.TextSecondary).SingleLine()
 		})
-		ui.Column(c).AlignItems(ui.End).Justify(ui.Center).Gap(3).Children(func() {
-			meta := strings.Join(overlayMeta(snippet), " · ")
-			if meta != "" {
-				ui.Text(c, meta).FontSize(10.5).TextColor(p.OnSurfaceVariant).SingleLine()
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if m.metaText != "" {
+				ui.Text(c, m.metaText).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+			}
+			if chosen {
+				ui.Icon(c, iconReturn).FontSize(13).TextColor(p.AccentText)
 			}
 		})
 	})
 	if row.Clicked() {
-		a.insert(snippet.ID)
+		a.chooseSnippet(sn.ID)
 	}
 }
 
-func overlayMeta(snippet store.Snippet) []string {
-	parts := make([]string, 0, 1+len(snippet.Tags))
-	if snippet.GroupName != "" {
-		parts = append(parts, snippet.GroupName)
-	}
-	for _, tag := range snippet.Tags {
-		parts = append(parts, tag.Name)
-	}
-	return parts
-}
-
-func (a *App) overlayFilters(c *ui.Context, t *ui.Theme, p mdPalette) {
-	side := ui.Column(c).Width(184).Background(p.SurfaceLow).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.OutlineVariant)
-	side.Children(func() {
-		ui.Scroll(c).Grow(1).Padding(10).Gap(6).Children(func() {
-			sectionTitle(c, "分组")
-			for _, group := range a.groups {
-				group := group
-				a.groupRow(c, t, p, group.Name, scopeGroup, &group.ID)
-			}
-			a.groupRow(c, t, p, "全部", scopeAll, nil)
-			if a.showUngrouped {
-				a.groupRow(c, t, p, "未分组", scopeUngrouped, nil)
-			}
-			ui.Box(c).Height(4)
-			sectionTitle(c, "标签")
-			if len(a.tags) == 0 {
-				ui.Text(c, "暂无标签").FontSize(10.5).TextColor(p.OnSurfaceVariant).Padding(2, 6)
-			}
-			for _, tag := range a.tags {
-				tag := tag
-				on := hasID(a.overlay.filter.TagIDs, tag.ID)
-				chip := ui.Toggle(c, &on, tag.Name).Height(26).Radius(radiusChip).
-					Padding(0, 10).FontSize(11).Justify(ui.Start).AlignSelf(ui.Start)
-				if on {
-					chip.Background(p.PrimaryContainer).TextColor(p.OnPrimaryContainer)
-				} else {
-					chip.Background(p.Surface).TextColor(p.OnSurfaceVariant).Border(1, p.OutlineVariant)
-				}
-				if chip.Changed() {
-					a.overlay.filter.TagIDs = toggleID(a.overlay.filter.TagIDs, tag.ID)
-					a.overlay.chosen = 0
-					a.overlay.list.ScrollTo(0, ui.Start)
-					a.overlay.search.Focus()
-				}
-			}
+func (a *App) overlayFooter(c *ui.Context, p palette, count int) {
+	ui.Row(c).Height(34).Padding(0, 12).Gap(12).AlignItems(ui.Center).
+		Background(p.Panel).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			kbdHint(c, p, "[ ]", "切换分组")
+			kbdHint(c, p, "↑↓", "选择")
+			kbdHint(c, p, "↵", "粘贴")
+			kbdHint(c, p, "Esc", "返回")
+			ui.Spacer(c)
+			countText(c, p, count)
 		})
+}
+
+func kbdHint(c *ui.Context, p palette, key, label string) {
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		kbdChip(c, p, key)
+		ui.Text(c, label).FontSize(11).TextColor(p.TextMuted).SingleLine()
 	})
 }
 
-func (a *App) groupRow(c *ui.Context, t *ui.Theme, p mdPalette, label, scope string, id *int64) {
-	row := ui.Row(c).Height(28).Padding(0, 8).Gap(7).Radius(radiusChip)
-	active := sameScope(a.overlay.filter, FilterState{Scope: scope, GroupID: id})
-	switch {
-	case active:
-		row.Background(p.PrimaryContainer).TextColor(p.OnPrimaryContainer)
-	case row.Hovered():
-		row.Background(p.SurfaceHigh)
-	}
-	row.Children(func() {
-		ui.Text(c, label).FontSize(11.5).SingleLine().Grow(1)
-	})
-	if row.Clicked() {
-		a.overlay.filter.Scope = scope
-		a.overlay.filter.GroupID = nil
-		if scope == scopeGroup {
-			a.overlay.filter.GroupID = id
-		}
-		a.overlay.chosen = 0
-		a.overlay.list.ScrollTo(0, ui.Start)
-		a.overlay.search.Focus()
-	}
-}
-
-func (a *App) overlayEmpty(c *ui.Context, t *ui.Theme, p mdPalette) {
+func (a *App) overlayEmpty(c *ui.Context, p palette) {
 	filtered := a.overlay.filter.Keyword != "" || a.overlay.filter.Scope != scopeAll || len(a.overlay.filter.TagIDs) > 0
-	ui.Column(c).Fill().Center().Gap(8).Children(func() {
-		ui.Icon(c, iconInbox).FontSize(22).TextColor(p.OnSurfaceVariant)
+	ui.Column(c).Fill().Center().Gap(10).Children(func() {
+		ui.Icon(c, iconInbox).FontSize(22).TextColor(p.TextMuted)
 		if filtered {
-			ui.Text(c, "没有匹配的预设文本").FontSize(12).TextColor(p.OnSurfaceVariant)
-			if textButton(c, "清除筛选").Clicked() {
+			if a.overlay.filter.Scope != scopeAll && a.overlay.filter.Keyword != "" {
+				allFilter := FilterState{Keyword: a.overlay.filter.Keyword, Scope: scopeAll, TagIDs: a.overlay.filter.TagIDs}
+				if hasFilterMatchIndexed(a.snippets, a.meta, allFilter, a.showUngrouped) {
+					ui.Text(c, "当前分组无匹配结果").FontSize(13).TextColor(p.TextSecondary)
+					if secondaryButton(c, p, iconSearch, "在全部中查看").Clicked() {
+						a.overlay.filter.Scope, a.overlay.filter.GroupID = scopeAll, nil
+						a.resetOverlayCursor()
+						a.overlay.search.Focus(c)
+					}
+					return
+				}
+			}
+			ui.Text(c, "没有匹配的预设文本").FontSize(13).TextColor(p.TextSecondary)
+			if secondaryButton(c, p, nil, "清除筛选").Clicked() {
 				a.overlay.filter = FilterState{Scope: scopeAll}
-				a.overlay.search.Focus()
+				a.resetOverlayCursor()
+				a.overlay.search.Focus(c)
 			}
 			return
 		}
 		if !a.showUngrouped && len(a.snippets) > 0 {
-			// Every snippet is ungrouped and hidden: point at the manager
-			// instead of claiming the library is empty.
-			ui.Text(c, "暂无分组预设文本").FontSize(12).TextColor(p.OnSurfaceVariant)
-			if textButton(c, "打开管理窗口").Clicked() {
+			ui.Text(c, "暂无分组预设文本").FontSize(13).TextColor(p.TextSecondary)
+			if secondaryButton(c, p, nil, "打开管理窗口").Clicked() {
 				a.ShowManager(false)
 			}
 			return
 		}
-		ui.Text(c, "暂无预设文本").FontSize(12).TextColor(p.OnSurfaceVariant)
-		if textButton(c, "新建预设文本").Clicked() {
+		ui.Text(c, "暂无预设文本").FontSize(13).TextColor(p.TextSecondary)
+		if secondaryButton(c, p, iconPlus, "新建预设文本").Clicked() {
 			a.ShowManager(true)
 		}
 	})
+}
+
+func (a *App) chooseCurrent(items []store.Snippet) {
+	if len(items) > 0 {
+		a.chooseSnippet(items[a.overlay.chosen].ID)
+	}
+}
+
+func (a *App) overlayFillView(c *ui.Context, p palette, fs *fillState) {
+	if fs.focusPending && len(fs.handles) > 0 {
+		fs.handles[fs.focusIdx].Focus(c)
+		fs.focusPending = false
+	}
+
+	ui.Row(c).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).
+		Background(p.Panel).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			if iconButton(c, p, iconChevronLeft, "返回列表").Clicked() {
+				a.overlay.filling = nil
+				a.overlay.search.Focus(c)
+			}
+			ui.Text(c, fs.snippet.Title).FontSize(14).Bold().TextColor(p.Text).SingleLine().Grow(1)
+			infoTip(c, p, "变量填写说明", varFillTooltipLines())
+		})
+
+	ui.Scroll(c).Grow(1).Padding(12, 16).Gap(12).Children(func() {
+		for i, name := range fs.tmpl.custom {
+			i, name := i, name
+			empty := fs.values[i] == ""
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, name).FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
+					if empty {
+						ui.Text(c, "留空").FontSize(11).TextColor(p.Warning).SingleLine()
+					}
+				})
+				border := p.BorderDefault
+				if empty {
+					border = p.WarningBorder
+				}
+				in := ui.TextInput(c, &fs.values[i]).
+					Height(32).FontSize(13.5).Radius(radiusCtrl).
+					Background(p.Elevated).Border(1, border).
+					Placeholder("输入" + name).Bind(&fs.handles[i])
+				in.OnTextKey(func(k ui.TextKey) bool {
+					switch {
+					case k.Key == ui.KeyEscape:
+						a.overlay.filling = nil
+						a.overlay.search.Focus(c)
+						return true
+					case k.Key == ui.KeyTab:
+						step := 1
+						if k.Mods&ui.Shift != 0 {
+							step = -1
+						}
+						fs.focusIdx = nextIndex(i, len(fs.handles), step)
+						fs.handles[fs.focusIdx].Focus(c)
+						return true
+					case k.Key == ui.KeyEnter && (k.Mods&(ui.Ctrl|ui.Cmd) != 0):
+						a.submitFill()
+						return true
+					}
+					return false
+				})
+				if in.Submitted() {
+					if i < len(fs.handles)-1 {
+						fs.focusIdx = i + 1
+						fs.handles[fs.focusIdx].Focus(c)
+					} else {
+						a.submitFill()
+					}
+				}
+			})
+		}
+
+		ui.Column(c).Gap(6).Padding(12, 14).Radius(radiusCard).
+			Background(p.Subtle).Border(1, p.BorderSubtle).Children(func() {
+			ui.Text(c, "实时预览").FontSize(12).Bold().TextColor(p.TextMuted).SingleLine()
+			ui.Text(c, fs.tmpl.resolvePreview(fs.snippet.Content, fs.values, time.Now())).
+				FontSize(13).TextColor(p.TextSecondary).Wrap()
+		})
+	})
+
+	ui.Row(c).Height(44).Padding(0, 12).Gap(10).AlignItems(ui.Center).
+		Background(p.Panel).BorderWidth(1, 0, 0, 0).BorderColor(p.BorderSubtle).
+		Children(func() {
+			kbdHint(c, p, "Tab", "切换")
+			kbdHint(c, p, "Esc", "返回")
+			ui.Spacer(c)
+			kbdChip(c, p, "Ctrl+↵")
+			if primaryButton(c, p, iconReturn, "粘贴").Clicked() {
+				a.submitFill()
+			}
+		})
+
+	if c.Shortcut(0, ui.KeyEscape) {
+		a.overlay.filling = nil
+		a.overlay.search.Focus(c)
+	}
+	if c.Shortcut(ui.Ctrl, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		a.submitFill()
+	}
 }

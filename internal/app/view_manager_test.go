@@ -276,7 +276,7 @@ func TestManagerCreateEditDelete(t *testing.T) {
 	if err := tt.Click("删除所选"); err != nil {
 		t.Fatalf("click 删除所选: %v", err)
 	}
-	if err := tt.Click("删除"); err != nil {
+	if err := tt.Click("删除预设"); err != nil {
 		t.Fatalf("confirm delete: %v", err)
 	}
 	if tt.HasText("周报模板改") {
@@ -303,10 +303,9 @@ func TestManagerSidebarGroupsMany(t *testing.T) {
 	if !ok || last.X >= 232 {
 		t.Fatalf("末个分组未在侧栏: %v", last)
 	}
-	// 33px per row (30 + 3 gap): the List is exactly its rows high, so it
-	// grows with the sidebar scroll rather than scrolling inside itself.
-	if pitch := last.Y - first.Y; pitch < 19*33-2 || pitch > 19*33+2 {
-		t.Fatalf("分组行距 = %.1f, want %d", pitch, 19*33)
+	// 34px per row (32 + 2 gap): ui-design-mono dense sidebar density.
+	if pitch := last.Y - first.Y; pitch < 19*34-2 || pitch > 19*34+2 {
+		t.Fatalf("分组行距 = %.1f, want %d", pitch, 19*34)
 	}
 
 	// The sidebar scrolls to the end of the group list.
@@ -445,7 +444,9 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if !tt.HasText("「项目改」下的预设文本将变为未分组，且不可撤销。") {
 		t.Fatalf("group confirmation missing: %v", tt.Texts())
 	}
-	if err := tt.Click("删除"); err != nil {
+	tt.Move(600, 300)
+	tt.Frame()
+	if err := tt.Click("删除分组"); err != nil {
 		t.Fatalf("confirm group delete: %v", err)
 	}
 	if tt.HasText("项目改") {
@@ -469,7 +470,9 @@ func TestManagerSidebarCRUD(t *testing.T) {
 	if err := tt.Click("删除标签"); err != nil {
 		t.Fatalf("click 删除标签: %v", err)
 	}
-	if err := tt.Click("删除"); err != nil {
+	tt.Move(600, 300)
+	tt.Frame()
+	if err := tt.Click("删除标签"); err != nil {
 		t.Fatalf("confirm tag delete: %v", err)
 	}
 	if tt.HasText("临时") {

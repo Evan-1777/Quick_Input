@@ -29,6 +29,21 @@ func TestNewStoreCreatesParentDirectories(t *testing.T) {
 	if _, err := s.SaveGroup(0, "工作"); err != nil {
 		t.Fatalf("父目录创建后写入分组失败: %v", err)
 	}
+	// Verify WAL journal mode and key indexes are active on file-backed DBs.
+	var mode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatalf("查询 journal_mode: %v", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		t.Fatalf("文件库 journal_mode = %q, want wal", mode)
+	}
+	for _, idx := range []string{"idx_snippets_group_id", "idx_snippets_position", "idx_groups_position", "idx_snippet_tags_tag_id"} {
+		var name string
+		err := s.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name)
+		if err != nil {
+			t.Fatalf("缺少索引 %s: %v", idx, err)
+		}
+	}
 }
 
 func TestGroupAndTagCRUDWithCaseInsensitiveUniqueness(t *testing.T) {
@@ -74,6 +89,54 @@ func TestGroupAndTagCRUDWithCaseInsensitiveUniqueness(t *testing.T) {
 	tags, err := s.ListTags()
 	if err != nil || len(tags) != 1 || tags[0].Name != "常用" {
 		t.Fatalf("ListTags = %v, %v", tags, err)
+	}
+}
+
+func TestBatchMoveAndFilteredHydrateTags(t *testing.T) {
+	s := newTestStore(t)
+	gA := mustGroup(t, s, "组A")
+	gB := mustGroup(t, s, "组B")
+	t1 := mustTag(t, s, "charlie")
+	t2 := mustTag(t, s, "beta")
+	t3 := mustTag(t, s, "Alpha")
+
+	s1 := mustSnippet(t, s, SnippetInput{Title: "S1", Content: "match one", GroupID: &gA.ID, TagIDs: []int64{t1.ID, t2.ID, t3.ID}})
+	s2 := mustSnippet(t, s, SnippetInput{Title: "S2", Content: "match two", GroupID: &gA.ID, TagIDs: []int64{t2.ID}})
+	mustSnippet(t, s, SnippetInput{Title: "S3", Content: "other", GroupID: &gB.ID, TagIDs: []int64{t1.ID, t2.ID}})
+
+	// Filtered list (2 rows -> IN (...) branch) must backfill GroupName, sort tags COLLATE NOCASE, and not leak tags across snippets.
+	items, err := s.ListSnippets(SnippetFilter{Keyword: "match", GroupScope: "all"})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("ListSnippets(match): %v len=%d", err, len(items))
+	}
+	for _, it := range items {
+		if it.GroupName != "组A" {
+			t.Fatalf("expected GroupName=组A for %s, got %q", it.Title, it.GroupName)
+		}
+	}
+	gotByID := map[int64][]Tag{items[0].ID: items[0].Tags, items[1].ID: items[1].Tags}
+	if len(gotByID[s1.ID]) != 3 || gotByID[s1.ID][0].Name != "Alpha" || gotByID[s1.ID][1].Name != "beta" || gotByID[s1.ID][2].Name != "charlie" {
+		t.Fatalf("S1 tags order wrong: %+v", gotByID[s1.ID])
+	}
+	if len(gotByID[s2.ID]) != 1 || gotByID[s2.ID][0].ID != t2.ID {
+		t.Fatalf("S2 tags leaked or wrong: %+v", gotByID[s2.ID])
+	}
+
+	// Duplicate IDs and empty slice are handled cleanly by BatchMoveGroup.
+	if err := s.BatchMoveGroup(nil, &gB.ID); err != nil {
+		t.Fatalf("empty BatchMoveGroup: %v", err)
+	}
+	if err := s.BatchMoveGroup([]int64{s1.ID, s1.ID, s2.ID}, &gB.ID); err != nil {
+		t.Fatalf("BatchMoveGroup with duplicates: %v", err)
+	}
+	moved, err := s.ListSnippets(SnippetFilter{GroupScope: "group", GroupID: &gB.ID})
+	if err != nil || len(moved) != 3 {
+		t.Fatalf("expected 3 snippets in gB, got %d (%v)", len(moved), err)
+	}
+	for _, it := range moved {
+		if it.GroupName != "组B" {
+			t.Fatalf("expected GroupName=组B after move for %s, got %q", it.Title, it.GroupName)
+		}
 	}
 }
 

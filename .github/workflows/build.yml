@@ -4,14 +4,22 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  check:
+    name: Test & Vet (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,8 +30,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test ./...
+      - name: Verify tag matches mygo.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          EXPECTED="${TAG#v}"
+          ACTUAL="$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' mygo.json)"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "版本不一致：tag=$TAG (期望 $EXPECTED)，mygo.json=$ACTUAL" >&2
+            exit 1
+          fi
+
+      - name: Race tests
+        run: go test -race -count=1 ./...
 
       - name: Vet
         run: go vet ./...
@@ -31,14 +51,68 @@ jobs:
       - name: MyGo vet
         run: go tool mygo vet
 
-      - name: Build Windows binary
-        run: go tool mygo build -platform windows/amd64
+      - name: Cross-compile check (windows/amd64)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: go build ./...
 
-      - name: Upload artifact
+  windows:
+    name: Build Windows Release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Windows platform tests
+        run: go test -count=1 ./internal/platform/...
+
+      - name: Build portable executable
+        run: go tool mygo build -platform windows/amd64 -skip-installer
+
+      - name: Package artifacts & checksums
+        shell: pwsh
+        run: |
+          $meta = Get-Content mygo.json -Raw | ConvertFrom-Json
+          $ver = "v$($meta.version)"
+          $srcExe = "build/windows-amd64/Quick Input.exe"
+          $dist = "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $exeName = "QuickInput-$ver-windows-amd64.exe"
+          $zipName = "QuickInput-$ver-windows-amd64.zip"
+          Copy-Item $srcExe "$dist/$exeName"
+
+          $stage = "stage"
+          New-Item -ItemType Directory -Force -Path "$stage/scripts" | Out-Null
+          Copy-Item $srcExe "$stage/Quick Input.exe"
+          if (Test-Path "README.md") { Copy-Item "README.md" "$stage/" }
+          if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "$stage/" }
+          if (Test-Path "scripts/install.ps1") { Copy-Item "scripts/install.ps1" "$stage/scripts/" }
+          Compress-Archive -Path "$stage/*" -DestinationPath "$dist/$zipName" -Force
+
+          $sums = @()
+          foreach ($file in @($exeName, $zipName)) {
+            $hash = (Get-FileHash "$dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$hash  $file"
+          }
+          $sums | Set-Content -Path "$dist/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "$dist/SHA256SUMS.txt"
+
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: quick-input-windows-amd64
-          path: build/windows-amd64/Quick Input.exe
+          path: dist/*
+          retention-days: 14
           if-no-files-found: error
 
       - name: Publish acceptance checklist
@@ -47,32 +121,71 @@ jobs:
           @'
           ### Windows 11 验收核对
           - [ ] 双击 Quick Input.exe 唤醒已运行实例并打开管理窗口
-          - [ ] 快捷键唤出悬浮窗，再按一次收起；焦点回到原应用
-          - [ ] 设置页切换唤出快捷键后立即生效，重启后保持；被占用时保留原组合并提示
-          - [ ] 托盘右键菜单可新建预设文本、打开管理窗口与退出，退出可结束进程
-          - [ ] 选中预设文本后粘贴到原输入框，剪贴板文本恢复（期间未复制新内容）
-          - [ ] 搜索、分组单选、标签多选交集与上下键循环选择正确
+          - [ ] 快捷键唤出悬浮命令面板，再按一次收起；焦点回到原应用
+          - [ ] `[ / ]`（及全角 `【 / 】`）循环切换分组，Esc 按层次清关键字 / 筛选 / 关闭
+          - [ ] 含 `{{date}}` / `{{time}}` / `{{datetime}}` 预设直接替换并粘贴
+          - [ ] 含自定义 `{{变量}}` 预设进入内联填写表单并实时预览，留空项按空串粘贴
+          - [ ] 管理窗口三栏布局可拖动分栏、编辑时 `!` 悬停显示语法说明
+          - [ ] 批量移入分组、增删标签、删除二次确认与拖动排序正常
           - [ ] 100% / 125% / 150% 缩放下悬浮窗居中于光标所在显示器且不越界
-          - [ ] 批量移入分组、批量增删标签、删除前二次确认均生效
           '@ >> $env:GITHUB_STEP_SUMMARY
 
   release:
-    needs: windows
+    name: Publish GitHub Release
+    needs: [check, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
-      - name: Download artifact
+      - name: Checkout changelog
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           name: quick-input-windows-amd64
           path: dist
+
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" "dist/Quick Input.exe" \
+          NOTES_FILE="$(mktemp)"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$TAG" '
+              $0 ~ "^## \\[" tag "\\]" || $0 ~ "^## " tag "([[:space:]]|$)" { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+          cat >> "$NOTES_FILE" <<EOF
+
+          ### 快速安装（Windows 11 PowerShell）
+          \`\`\`powershell
+          irm https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/scripts/install.ps1 | iex
+          \`\`\`
+
+          下载后可通过 \`SHA256SUMS.txt\` 校验完整性。直接运行单文件版本无需安装依赖。
+          EOF
+
+          EXTRA_FLAGS=""
+          if echo "$TAG" | grep -q '-'; then
+            EXTRA_FLAGS="--prerelease"
+          fi
+
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "Quick Input $TAG" \
-            --notes "0.2.1：预设文本支持拖动手动排序，新建置顶、编辑不再移动位置；快捷面板可用 [ / ] 循环切换全部与各分组，未分组默认隐藏并可在设置页开启显示；点击分组或标签后搜索框自动回焦，面板键盘操作保持连贯。全局热键唤出悬浮面板，按分组与标签检索预设文本并直接键入原输入位置；系统托盘常驻，支持批量管理与分类维护。下载后直接运行，需要 Windows 11 x64。"
+            --notes-file "$NOTES_FILE" \
+            --generate-notes \
+            $EXTRA_FLAGS

@@ -70,7 +70,7 @@ func waitUntil(timeout time.Duration, done func() bool) {
 		if done() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(4 * time.Millisecond)
 	}
 }
 
@@ -100,11 +100,11 @@ func clipboardSequence() uint32 {
 }
 
 func openClipboard() bool {
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		if ok, _, _ := procOpenClipboard.Call(0); ok != 0 {
 			return true
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(4 * time.Millisecond)
 	}
 	return false
 }

@@ -106,7 +106,7 @@ func TestOverlayGroupBracketsAndUngrouped(t *testing.T) {
 	work, ok := tt.Find("工作")
 	living, ok2 := tt.Find("生活")
 	all, ok3 := tt.Find("全部")
-	if !ok || !ok2 || !ok3 || work.Y >= all.Y || living.Y >= all.Y {
+	if !ok || !ok2 || !ok3 || work.X >= living.X || living.X >= all.X {
 		t.Fatalf("分组应排在全部之前: work=%v living=%v all=%v", work, living, all)
 	}
 	fx.app.overlay.filter.Keyword = ""

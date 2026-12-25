@@ -1,12 +1,13 @@
 package app
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 
 	"quick-input/internal/store"
 )
 
-// Filter scopes, matching the store's SnippetFilter contract.
 const (
 	scopeAll       = "all"
 	scopeUngrouped = "ungrouped"
@@ -21,48 +22,148 @@ type FilterState struct {
 	TagIDs  []int64
 }
 
-// filterSnippets keeps the old frontend's semantics: a trimmed, lower-cased
-// keyword matched against title and content with a newline between, one
-// group scope, and the intersection of every chosen tag.
-func filterSnippets(snippets []store.Snippet, f FilterState) []store.Snippet {
+// snippetMeta holds precomputed per-snippet values built once on Reload so
+// rendering and filtering allocate almost nothing per frame.
+type snippetMeta struct {
+	searchText string
+	preview    string
+	metaText   string
+	badgeLabel string
+	tmpl       templateInfo
+}
+
+func formatVarBadge(ti templateInfo) string {
+	if !ti.hasAny {
+		return ""
+	}
+	if !ti.hasCustom() {
+		return "日期"
+	}
+	return strconv.Itoa(len(ti.custom)) + " 变量"
+}
+
+func buildSnippetMeta(sn store.Snippet) snippetMeta {
+	var metaBuf strings.Builder
+	if sn.GroupName != "" {
+		metaBuf.WriteString(sn.GroupName)
+	}
+	for _, t := range sn.Tags {
+		if metaBuf.Len() > 0 {
+			metaBuf.WriteString(" · ")
+		}
+		metaBuf.WriteString(t.Name)
+	}
+	ti := parseTemplate(sn.Content)
+	return snippetMeta{
+		searchText: strings.ToLower(sn.Title + "\n" + sn.Content),
+		preview:    preview(sn.Content, 110),
+		metaText:   metaBuf.String(),
+		badgeLabel: formatVarBadge(ti),
+		tmpl:       ti,
+	}
+}
+
+// filterCache avoids re-scanning snippets on unchanged frames.
+type filterCache struct {
+	valid     bool
+	rev       uint64
+	keyword   string
+	scope     string
+	groupID   int64
+	hasGroup  bool
+	ungrouped bool
+	tagIDs    []int64
+	items     []store.Snippet
+}
+
+func (fc *filterCache) matches(rev uint64, f FilterState, allowUngrouped bool) bool {
+	if !fc.valid || fc.rev != rev || fc.keyword != f.Keyword || fc.scope != f.Scope || fc.ungrouped != allowUngrouped {
+		return false
+	}
+	hasGroup := f.GroupID != nil
+	if hasGroup != fc.hasGroup || (hasGroup && *f.GroupID != fc.groupID) {
+		return false
+	}
+	return slices.Equal(fc.tagIDs, f.TagIDs)
+}
+
+func (fc *filterCache) store(rev uint64, f FilterState, allowUngrouped bool, items []store.Snippet) {
+	fc.valid = true
+	fc.rev = rev
+	fc.keyword = f.Keyword
+	fc.scope = f.Scope
+	fc.ungrouped = allowUngrouped
+	fc.hasGroup = f.GroupID != nil
+	if f.GroupID != nil {
+		fc.groupID = *f.GroupID
+	} else {
+		fc.groupID = 0
+	}
+	fc.tagIDs = append(fc.tagIDs[:0], f.TagIDs...)
+	fc.items = items
+}
+
+func snippetMatches(sn store.Snippet, meta *snippetMeta, keyword string, f FilterState, allowUngrouped bool) bool {
+	if !allowUngrouped && sn.GroupID == nil {
+		return false
+	}
+	if keyword != "" {
+		haystack := ""
+		if meta != nil {
+			haystack = meta.searchText
+		} else {
+			haystack = strings.ToLower(sn.Title + "\n" + sn.Content)
+		}
+		if !strings.Contains(haystack, keyword) {
+			return false
+		}
+	}
+	switch f.Scope {
+	case scopeUngrouped:
+		if sn.GroupID != nil {
+			return false
+		}
+	case scopeGroup:
+		if f.GroupID == nil || sn.GroupID == nil || *sn.GroupID != *f.GroupID {
+			return false
+		}
+	}
+	return hasEveryTag(sn.Tags, f.TagIDs)
+}
+
+func filterSnippetsIndexed(snippets []store.Snippet, meta []snippetMeta, f FilterState, allowUngrouped bool) []store.Snippet {
 	keyword := strings.ToLower(strings.TrimSpace(f.Keyword))
+	useMeta := len(meta) == len(snippets)
 	result := make([]store.Snippet, 0, len(snippets))
-	for _, snippet := range snippets {
-		if keyword != "" && !strings.Contains(strings.ToLower(snippet.Title+"\n"+snippet.Content), keyword) {
-			continue
+	for i, sn := range snippets {
+		var m *snippetMeta
+		if useMeta {
+			m = &meta[i]
 		}
-		switch f.Scope {
-		case scopeUngrouped:
-			if snippet.GroupID != nil {
-				continue
-			}
-		case scopeGroup:
-			if f.GroupID == nil || snippet.GroupID == nil || *snippet.GroupID != *f.GroupID {
-				continue
-			}
-		}
-		if !hasEveryTag(snippet.Tags, f.TagIDs) {
-			continue
-		}
-		result = append(result, snippet)
-	}
-	return result
-}
-
-// groupedOnly keeps the snippets that belong to a group, in their order.
-func groupedOnly(snippets []store.Snippet) []store.Snippet {
-	result := make([]store.Snippet, 0, len(snippets))
-	for _, snippet := range snippets {
-		if snippet.GroupID != nil {
-			result = append(result, snippet)
+		if snippetMatches(sn, m, keyword, f, allowUngrouped) {
+			result = append(result, sn)
 		}
 	}
 	return result
 }
 
-// groupSteps is the panel's [ / ] cycle: every group in the sidebar's
-// order, then all, then ungrouped when shown. The first step is also the
-// panel's default scope.
+func hasFilterMatchIndexed(snippets []store.Snippet, meta []snippetMeta, f FilterState, allowUngrouped bool) bool {
+	keyword := strings.ToLower(strings.TrimSpace(f.Keyword))
+	useMeta := len(meta) == len(snippets)
+	for i, sn := range snippets {
+		var m *snippetMeta
+		if useMeta {
+			m = &meta[i]
+		}
+		if snippetMatches(sn, m, keyword, f, allowUngrouped) {
+			return true
+		}
+	}
+	return false
+}
+
+// groupSteps is the panel's [ / ] cycle: groups in sidebar order, then all,
+// then ungrouped when shown. The first step is the panel's default scope.
 func groupSteps(groups []store.Group, ungrouped bool) []FilterState {
 	steps := make([]FilterState, 0, len(groups)+2)
 	for i := range groups {
@@ -75,8 +176,6 @@ func groupSteps(groups []store.Group, ungrouped bool) []FilterState {
 	return steps
 }
 
-// sameScope reports whether a and b select the same group, or the same
-// non-group scope.
 func sameScope(a, b FilterState) bool {
 	if a.Scope != b.Scope {
 		return false
@@ -87,34 +186,22 @@ func sameScope(a, b FilterState) bool {
 	return a.GroupID != nil && b.GroupID != nil && *a.GroupID == *b.GroupID
 }
 
-// cycleGroup moves the filter one step around steps, keeping the keyword
-// and tags. The step is clamped to one group per call so several brackets
-// in one frame, or repeated keys, cannot overshoot.
+// cycleGroup moves the filter one step around steps, keeping keyword and tags.
 func cycleGroup(f FilterState, steps []FilterState, step int) FilterState {
 	if f.Scope == "" {
 		f.Scope = scopeAll
 	}
-	switch {
-	case step < 0:
+	if step == 0 || len(steps) == 0 {
+		return f
+	}
+	if step < 0 {
 		step = -1
-	case step > 0:
+	} else {
 		step = 1
-	default:
-		return f
 	}
-	if len(steps) == 0 {
-		return f
-	}
-	current := 0
-	for i, candidate := range steps {
-		if sameScope(candidate, f) {
-			current = i
-			break
-		}
-	}
+	current := max(slices.IndexFunc(steps, func(s FilterState) bool { return sameScope(s, f) }), 0)
 	target := steps[nextIndex(current, len(steps), step)]
-	f.Scope = target.Scope
-	f.GroupID = nil
+	f.Scope, f.GroupID = target.Scope, nil
 	if target.Scope == scopeGroup && target.GroupID != nil {
 		id := *target.GroupID
 		f.GroupID = &id
@@ -122,9 +209,7 @@ func cycleGroup(f FilterState, steps []FilterState, step int) FilterState {
 	return f
 }
 
-// splitBrackets removes every half-width or full-width bracket and counts
-// the net direction: [ or 【 steps back, ] or 】 steps forward. Neither
-// form can be searched for.
+// splitBrackets strips half-width and full-width brackets and returns net step.
 func splitBrackets(keyword string) (string, int) {
 	if !strings.ContainsAny(keyword, "[]【】") {
 		return keyword, 0
@@ -144,68 +229,33 @@ func splitBrackets(keyword string) (string, int) {
 	return cleaned, step
 }
 
-// nextIndex wraps a list index in either direction.
 func nextIndex(current, total, step int) int {
-	if total <= 0 {
-		return 0
-	}
-	if current < 0 || current >= total {
+	if total <= 0 || current < 0 || current >= total {
 		return 0
 	}
 	return (current + step + total) % total
 }
 
-// toggleID adds or removes one id.
 func toggleID(ids []int64, id int64) []int64 {
-	for i, existing := range ids {
-		if existing == id {
-			result := make([]int64, 0, len(ids)-1)
-			result = append(result, ids[:i]...)
-			return append(result, ids[i+1:]...)
-		}
+	if i := slices.Index(ids, id); i >= 0 {
+		out := make([]int64, 0, len(ids)-1)
+		return append(append(out, ids[:i]...), ids[i+1:]...)
 	}
 	return append(ids, id)
 }
 
-func hasID(ids []int64, id int64) bool {
-	for _, existing := range ids {
-		if existing == id {
-			return true
-		}
-	}
-	return false
-}
-
 func hasEveryTag(tags []store.Tag, ids []int64) bool {
 	for _, id := range ids {
-		found := false
-		for _, tag := range tags {
-			if tag.ID == id {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(tags, func(t store.Tag) bool { return t.ID == id }) {
 			return false
 		}
 	}
 	return true
 }
 
-// pruneFilter drops a group or tag that no longer exists, so a stale filter
-// cannot hide every row without an obvious cause.
 func pruneFilter(f *FilterState, groups []store.Group, tags []store.Tag) {
 	if f.Scope == scopeGroup {
-		valid := false
-		if f.GroupID != nil {
-			for _, group := range groups {
-				if group.ID == *f.GroupID {
-					valid = true
-					break
-				}
-			}
-		}
-		if !valid {
+		if f.GroupID == nil || !slices.ContainsFunc(groups, func(g store.Group) bool { return g.ID == *f.GroupID }) {
 			f.Scope, f.GroupID = scopeAll, nil
 		}
 	} else {
@@ -214,16 +264,7 @@ func pruneFilter(f *FilterState, groups []store.Group, tags []store.Tag) {
 	if f.Scope == "" {
 		f.Scope = scopeAll
 	}
-	if len(f.TagIDs) > 0 {
-		kept := f.TagIDs[:0]
-		for _, id := range f.TagIDs {
-			for _, tag := range tags {
-				if tag.ID == id {
-					kept = append(kept, id)
-					break
-				}
-			}
-		}
-		f.TagIDs = kept
-	}
+	f.TagIDs = slices.DeleteFunc(f.TagIDs, func(id int64) bool {
+		return !slices.ContainsFunc(tags, func(t store.Tag) bool { return t.ID == id })
+	})
 }

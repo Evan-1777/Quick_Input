@@ -2,10 +2,15 @@ package app
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"quick-input/internal/store"
 )
+
+func filterSnippets(snippets []store.Snippet, f FilterState) []store.Snippet {
+	return filterSnippetsIndexed(snippets, nil, f, true)
+}
 
 func snippet(id int64, title, content string, groupID *int64, tagIDs ...int64) store.Snippet {
 	sn := store.Snippet{ID: id, Title: title, Content: content, GroupID: groupID}
@@ -52,22 +57,6 @@ func TestFilterSnippets(t *testing.T) {
 		if !reflect.DeepEqual(ids, tc.want) {
 			t.Fatalf("%s: ids = %v, want %v", tc.name, ids, tc.want)
 		}
-	}
-}
-
-func TestGroupedOnly(t *testing.T) {
-	g1 := int64(1)
-	all := []store.Snippet{
-		snippet(1, "a", "a", &g1),
-		snippet(2, "b", "b", nil),
-		snippet(3, "c", "c", &g1),
-	}
-	got := groupedOnly(all)
-	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 3 {
-		t.Fatalf("groupedOnly = %v, want ids [1 3]", got)
-	}
-	if len(groupedOnly(nil)) != 0 {
-		t.Fatal("groupedOnly(nil) should be empty")
 	}
 }
 
@@ -195,8 +184,8 @@ func TestToggleID(t *testing.T) {
 	if !reflect.DeepEqual(ids, []int64{1, 3}) {
 		t.Fatalf("remove = %v", ids)
 	}
-	if !hasID(ids, 3) || hasID(ids, 2) {
-		t.Fatalf("hasID mismatch: %v", ids)
+	if !slices.Contains(ids, 3) || slices.Contains(ids, 2) {
+		t.Fatalf("slices.Contains mismatch: %v", ids)
 	}
 }
 

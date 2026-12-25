@@ -60,22 +60,22 @@ func main() {
 			Hidden:          true,
 			Frameless:       true,
 			Transparent:     true,
-			CornerRadius:    14,
-			Width:           560,
-			Height:          380,
+			CornerRadius:    12,
+			Width:           580,
+			Height:          420,
 			DisableResize:   true,
 			BackgroundColor: "#00000000",
 			Content:         ui.View(application.OverlayView),
 		})
 		manager := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Quick Input",
-			Width:           960,
-			Height:          640,
-			MinWidth:        760,
-			MinHeight:       480,
+			Width:           1040,
+			Height:          660,
+			MinWidth:        820,
+			MinHeight:       500,
 			Hidden:          true,
 			StateKey:        "manager",
-			BackgroundColor: "light-dark(#F9F9FF, #111318)",
+			BackgroundColor: "light-dark(#FAFAFC, #101214)",
 			Content:         ui.View(application.ManagerView),
 		})
 		application.Attach(panel, manager)
@@ -169,13 +169,12 @@ func databasePath() string {
 	return filepath.Join(base, "QuickInput", "quick_input.db")
 }
 
-// trayIcon draws the tray mark at 32x32: an accent rounded tile with two
-// text bars, the same mark the app bar shows.
+// trayIcon draws the tray mark at 32x32: a graphite rounded tile matching appMark.
 func trayIcon() ([]byte, error) {
 	const size = 32
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	tile := color.RGBA{R: 0x0B, G: 0x57, B: 0xD0, A: 0xFF}
-	white := color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+	tile := color.RGBA{R: 0x20, G: 0x24, B: 0x2C, A: 0xFF}
+	white := color.RGBA{R: 0xFB, G: 0xFC, B: 0xFD, A: 0xFF}
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			if roundedInside(x, y, 2, 2, 29, 29, 8) {
@@ -184,8 +183,8 @@ func trayIcon() ([]byte, error) {
 		}
 	}
 	for _, bar := range []image.Rectangle{
-		image.Rect(9, 11, 23, 14),
-		image.Rect(9, 18, 19, 21),
+		image.Rect(8, 10, 24, 14),
+		image.Rect(8, 18, 18, 22),
 	} {
 		for y := bar.Min.Y; y < bar.Max.Y; y++ {
 			for x := bar.Min.X; x < bar.Max.X; x++ {
@@ -213,11 +212,5 @@ func roundedInside(x, y, left, top, right, bottom, radius int) bool {
 		cy = bottom - radius
 	}
 	dx, dy := x-cx, y-cy
-	if dx < 0 {
-		dx = -dx
-	}
-	if dy < 0 {
-		dy = -dy
-	}
 	return dx*dx+dy*dy <= radius*radius || (x >= left+radius && x <= right-radius) || (y >= top+radius && y <= bottom-radius)
 }

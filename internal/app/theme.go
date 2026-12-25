@@ -2,129 +2,155 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-// MD3 shape tokens. Containers keep the sheet/card radii, fields a tighter
-// radius, and buttons are pills.
+// ui-design-mono v0.4.0 radius tokens (mapped from .ui-design/tokens/tokens.json).
 const (
-	radiusSheet = float32(16)
 	radiusCard  = float32(12)
-	radiusField = float32(8)
-	radiusChip  = float32(6)
-	radiusPill  = float32(999)
+	radiusCtrl  = float32(8)
+	radiusThumb = float32(6)
+	radiusPill  = float32(9999)
 )
 
-// mdPalette is the compact Material 3 tonal palette of one appearance.
-type mdPalette struct {
-	Surface            ui.Color
-	SurfaceLow         ui.Color
-	SurfaceContainer   ui.Color
-	SurfaceHigh        ui.Color
-	SurfaceHighest     ui.Color
-	OnSurface          ui.Color
-	OnSurfaceVariant   ui.Color
-	Outline            ui.Color
-	OutlineVariant     ui.Color
-	Primary            ui.Color
-	OnPrimary          ui.Color
-	PrimaryContainer   ui.Color
-	OnPrimaryContainer ui.Color
-	Error              ui.Color
-	ErrorContainer     ui.Color
-	OnErrorContainer   ui.Color
-	InverseSurface     ui.Color
-	InverseOnSurface   ui.Color
+// palette holds the exact sRGB equivalents of ui-design-mono v0.4.0 OKLCH tokens.
+type palette struct {
+	Dark            bool
+	Canvas          ui.Color // surface.canvas
+	Panel           ui.Color // surface.panel
+	Subtle          ui.Color // surface.subtle
+	Elevated        ui.Color // surface.elevated
+	Hover           ui.Color // surface.interactiveHover
+	Active          ui.Color // surface.interactiveActive
+	BorderSubtle    ui.Color // border.subtle
+	BorderDefault   ui.Color // border.default
+	BorderStrong    ui.Color // border.strong
+	Focus           ui.Color // border.focus
+	Text            ui.Color // text.primary
+	TextSecondary   ui.Color // text.secondary
+	TextMuted       ui.Color // text.muted
+	TextInverse     ui.Color // text.inverse
+	Accent          ui.Color // accent.solid
+	AccentHover     ui.Color // accent.hover
+	AccentSoft      ui.Color // accent.soft
+	AccentText      ui.Color // accent.text
+	OnAccent        ui.Color // accent.contrast
+	SwitcherTrack   ui.Color // control.switcherTrack
+	SwitcherOutline ui.Color // control.switcherOutline
+	Warning         ui.Color // status.warning.fg
+	WarningSoft     ui.Color // status.warning.bg
+	WarningBorder   ui.Color // status.warning.border
+	Danger          ui.Color // status.danger.fg
+	DangerSoft      ui.Color // status.danger.bg
+	DangerBorder    ui.Color // status.danger.border
+	Info            ui.Color // status.info.fg
 }
 
-// mdScrim dims the window behind a side sheet or dialog.
-var mdScrim = ui.RGBA(0, 0, 0, 0.32)
-
-var lightPalette = mdPalette{
-	Surface:            ui.Hex("#F9F9FF"),
-	SurfaceLow:         ui.Hex("#F3F3FA"),
-	SurfaceContainer:   ui.Hex("#EDEDF4"),
-	SurfaceHigh:        ui.Hex("#E7E8EE"),
-	SurfaceHighest:     ui.Hex("#E1E2E8"),
-	OnSurface:          ui.Hex("#1A1C1E"),
-	OnSurfaceVariant:   ui.Hex("#44474E"),
-	Outline:            ui.Hex("#74777F"),
-	OutlineVariant:     ui.Hex("#C4C6D0"),
-	Primary:            ui.Hex("#0B57D0"),
-	OnPrimary:          ui.Hex("#FFFFFF"),
-	PrimaryContainer:   ui.Hex("#D3E3FD"),
-	OnPrimaryContainer: ui.Hex("#041E49"),
-	Error:              ui.Hex("#BA1A1A"),
-	ErrorContainer:     ui.Hex("#FFDAD6"),
-	OnErrorContainer:   ui.Hex("#410002"),
-	InverseSurface:     ui.Hex("#2F3033"),
-	InverseOnSurface:   ui.Hex("#F1F0F4"),
+var lightPalette = palette{
+	Dark:            false,
+	Canvas:          ui.Hex("#FAFAFC"),
+	Panel:           ui.Hex("#F0F2F4"),
+	Subtle:          ui.Hex("#F5F6F8"),
+	Elevated:        ui.Hex("#FFFFFF"),
+	Hover:           ui.Hex("#E6E8EC"),
+	Active:          ui.Hex("#D8DBE0"),
+	BorderSubtle:    ui.Hex("#DFE1E5"),
+	BorderDefault:   ui.Hex("#CBCED3"),
+	BorderStrong:    ui.Hex("#6D727A"),
+	Focus:           ui.Hex("#2B303B"),
+	Text:            ui.Hex("#1A1D23"),
+	TextSecondary:   ui.Hex("#41454D"),
+	TextMuted:       ui.Hex("#51555D"),
+	TextInverse:     ui.Hex("#FBFCFD"),
+	Accent:          ui.Hex("#20242C"),
+	AccentHover:     ui.Hex("#333842"),
+	AccentSoft:      ui.Hex("#DEE1E7"),
+	AccentText:      ui.Hex("#242932"),
+	OnAccent:        ui.Hex("#FBFCFD"),
+	SwitcherTrack:   ui.Hex("#E2E4E9"),
+	SwitcherOutline: ui.Hex("#70747D"),
+	Warning:         ui.Hex("#824D00"),
+	WarningSoft:     ui.Hex("#F6E8D0"),
+	WarningBorder:   ui.Hex("#DDC39C"),
+	Danger:          ui.Hex("#A32226"),
+	DangerSoft:      ui.Hex("#FFE2DF"),
+	DangerBorder:    ui.Hex("#F0B5AF"),
+	Info:            ui.Hex("#075485"),
 }
 
-var darkPalette = mdPalette{
-	Surface:            ui.Hex("#111318"),
-	SurfaceLow:         ui.Hex("#1A1C20"),
-	SurfaceContainer:   ui.Hex("#1F2125"),
-	SurfaceHigh:        ui.Hex("#292C31"),
-	SurfaceHighest:     ui.Hex("#33353A"),
-	OnSurface:          ui.Hex("#E2E2E9"),
-	OnSurfaceVariant:   ui.Hex("#C4C6D0"),
-	Outline:            ui.Hex("#8E9099"),
-	OutlineVariant:     ui.Hex("#44474E"),
-	Primary:            ui.Hex("#A8C7FA"),
-	OnPrimary:          ui.Hex("#062E6F"),
-	PrimaryContainer:   ui.Hex("#0842A0"),
-	OnPrimaryContainer: ui.Hex("#D3E3FD"),
-	Error:              ui.Hex("#FFB4AB"),
-	ErrorContainer:     ui.Hex("#93000A"),
-	OnErrorContainer:   ui.Hex("#FFDAD6"),
-	InverseSurface:     ui.Hex("#E2E2E9"),
-	InverseOnSurface:   ui.Hex("#2F3033"),
+var darkPalette = palette{
+	Dark:            true,
+	Canvas:          ui.Hex("#101214"),
+	Panel:           ui.Hex("#17181C"),
+	Subtle:          ui.Hex("#141518"),
+	Elevated:        ui.Hex("#1F2226"),
+	Hover:           ui.Hex("#26292E"),
+	Active:          ui.Hex("#35383E"),
+	BorderSubtle:    ui.Hex("#292B30"),
+	BorderDefault:   ui.Hex("#373B41"),
+	BorderStrong:    ui.Hex("#767A83"),
+	Focus:           ui.Hex("#DBDEE5"),
+	Text:            ui.Hex("#EDEEF1"),
+	TextSecondary:   ui.Hex("#BEC1C8"),
+	TextMuted:       ui.Hex("#A1A5AC"),
+	TextInverse:     ui.Hex("#101214"),
+	Accent:          ui.Hex("#E6E8EC"),
+	AccentHover:     ui.Hex("#CED1D7"),
+	AccentSoft:      ui.Hex("#2F333B"),
+	AccentText:      ui.Hex("#E2E5E9"),
+	OnAccent:        ui.Hex("#101214"),
+	SwitcherTrack:   ui.Hex("#23252A"),
+	SwitcherOutline: ui.Hex("#80838B"),
+	Warning:         ui.Hex("#E5B15B"),
+	WarningSoft:     ui.Hex("#2C1F0B"),
+	WarningBorder:   ui.Hex("#4E3916"),
+	Danger:          ui.Hex("#FC7A73"),
+	DangerSoft:      ui.Hex("#341816"),
+	DangerBorder:    ui.Hex("#5D2D2A"),
+	Info:            ui.Hex("#7CB8EA"),
 }
 
-// mdTheme returns a compact Material 3 copy of the platform's theme.
-func mdTheme(dark bool) *ui.Theme {
+var (
+	cachedLightTheme = buildTheme(false)
+	cachedDarkTheme  = buildTheme(true)
+)
+
+func buildTheme(dark bool) *ui.Theme {
 	t := ui.LightTheme()
+	p := lightPalette
 	if dark {
 		t = ui.DarkTheme()
+		p = darkPalette
 	}
-	p := mdColors(t)
-
-	t.Background = p.Surface
-	t.Surface = p.SurfaceContainer
-	t.SurfaceHover = p.SurfaceHigh
-	t.SurfacePressed = p.SurfaceHighest
-	t.Border = p.OutlineVariant
-	t.Text = p.OnSurface
-	t.TextMuted = p.OnSurfaceVariant
-	t.Accent = p.Primary
-	t.AccentText = p.OnPrimary
-	t.AccentHover = p.Primary.Mix(p.OnPrimary, 0.08)
-	t.AccentPressed = p.Primary.Mix(p.OnPrimary, 0.14)
-	t.Danger = p.Error
-	t.Warning = p.Error
-	t.Success = p.Primary
-	t.Selection = p.PrimaryContainer
-	t.Focus = p.Primary
-	t.Inverse = p.InverseSurface
-	t.InverseText = p.InverseOnSurface
-	t.Scrollbar = p.OutlineVariant
-	t.ScrollbarWidth = 3
-	t.Radius = radiusCard
+	t.Background = p.Canvas
+	t.Surface = p.Elevated
+	t.SurfaceHover = p.Hover
+	t.SurfacePressed = p.Active
+	t.Border = p.BorderDefault
+	t.Text = p.Text
+	t.TextMuted = p.TextMuted
+	t.Accent = p.Accent
+	t.AccentText = p.OnAccent
+	t.AccentHover = p.AccentHover
+	t.AccentPressed = p.AccentHover
+	t.Danger = p.Danger
+	t.Warning = p.Warning
+	t.Success = p.Info
+	t.Selection = p.AccentSoft
+	t.Focus = p.Focus
+	t.Inverse = p.Text
+	t.InverseText = p.TextInverse
+	t.Scrollbar = p.BorderDefault
+	t.ScrollbarWidth = 4
+	t.Radius = radiusCtrl
 	t.Spacing = 4
-	t.FontSize = 13
+	t.FontSize = 13.5
 	return t
 }
 
-// useMD3 rebuilds and installs the theme for the current frame. The context
-// starts every frame from the platform theme, so this must run in every view
-// root, not once at startup.
-func useMD3(c *ui.Context) *ui.Theme {
-	t := mdTheme(c.Theme().Dark)
-	c.SetTheme(t)
-	return t
-}
-
-func mdColors(t *ui.Theme) mdPalette {
-	if t != nil && t.Dark {
-		return darkPalette
+// useTheme installs the cached mono theme for the current frame with zero allocations.
+func useTheme(c *ui.Context) (*ui.Theme, palette) {
+	if c.Theme().Dark {
+		c.SetTheme(cachedDarkTheme)
+		return cachedDarkTheme, darkPalette
 	}
-	return lightPalette
+	c.SetTheme(cachedLightTheme)
+	return cachedLightTheme, lightPalette
 }

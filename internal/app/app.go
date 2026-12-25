@@ -3,7 +3,9 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -35,29 +37,50 @@ const (
 	pageSettings
 )
 
+// fillState holds the active inline variable fill-in session inside the overlay.
+type fillState struct {
+	snippet      store.Snippet
+	tmpl         templateInfo
+	values       []string
+	handles      []ui.Handle
+	focusIdx     int
+	focusPending bool
+}
+
 // overlayState is the quick panel's model. Handles and list state live here,
 // never elements.
 type overlayState struct {
 	filter  FilterState
+	cache   filterCache
 	chosen  int
 	visible bool
 	list    ui.ListState
 	search  ui.Handle
+	filling *fillState
 }
 
-// libraryState is the manager's model.
+// libraryState is the manager's 3-pane workbench model.
 type libraryState struct {
 	filter    FilterState
+	cache     filterCache
 	chosen    ui.Selection[int64]
 	list      ui.ListState
 	groupList ui.ListState
 	page      page
 
+	splitNav      float32
+	splitList     float32
+	sidebarHidden bool
+
+	selectedID   int64
+	copiedID     int64
+	copiedUntil  time.Time
+	searchHandle ui.Handle
+
 	err string
 
-	addingKind  string // "group" or "tag"
-	addingValue string
-
+	addingKind    string // "group" or "tag"
+	addingValue   string
 	renamingKind  string
 	renamingID    int64
 	renamingValue string
@@ -68,19 +91,29 @@ type libraryState struct {
 type confirmState struct {
 	title   string
 	message string
+	action  string
 	run     func()
 }
 
-// editorState is the side sheet's draft. It is replaced as a whole when the
-// sheet opens so a failed save keeps every field.
+// editorState is the right-pane editor draft with cached template parsing.
 type editorState struct {
-	id      int64
-	title   string
-	content string
-	groupID *int64
-	tagIDs  []int64
-	newTag  string
-	err     string
+	id          int64
+	title       string
+	content     string
+	groupID     *int64
+	tagIDs      []int64
+	newTag      string
+	err         string
+	lastContent string
+	cachedTmpl  templateInfo
+}
+
+func (e *editorState) template() templateInfo {
+	if e.content != e.lastContent {
+		e.lastContent = e.content
+		e.cachedTmpl = parseTemplate(e.content)
+	}
+	return e.cachedTmpl
 }
 
 // App owns the store, the platform paster and both window views.
@@ -92,18 +125,19 @@ type App struct {
 	panel   *mygo.Window
 	manager *mygo.Window
 
-	groups   []store.Group
-	tags     []store.Tag
-	snippets []store.Snippet
+	dataRev        uint64
+	groups         []store.Group
+	tags           []store.Tag
+	snippets       []store.Snippet
+	meta           []snippetMeta
+	metaByID       map[int64]int
+	ungroupedCount int
+	groupCounts    map[int64]int
+	tagCounts      map[int64]int
 
-	// showUngrouped keeps ungrouped snippets in the quick panel's list and
-	// group cycle. The manager always shows them.
 	showUngrouped bool
-
-	// hotkey is what the OS registered; saved is what the settings page
-	// shows. A failed startup fallback keeps them apart, as before.
-	hotkey string
-	saved  string
+	hotkey        string // registered with the OS
+	saved         string // persisted preference
 
 	overlay overlayState
 	lib     libraryState
@@ -117,6 +151,8 @@ func New(st *store.Store, paster platform.Paster, shortcuts Shortcuts) *App {
 	}
 	a := &App{store: st, paster: paster, shortcuts: shortcuts}
 	a.lib.filter.Scope = scopeAll
+	a.lib.splitNav = 196
+	a.lib.splitList = 286
 	a.overlay.filter.Scope = scopeAll
 	if value, err := st.GetSetting(store.SettingOverlayShowUngrouped); err == nil && value == "1" {
 		a.showUngrouped = true
@@ -124,9 +160,7 @@ func New(st *store.Store, paster platform.Paster, shortcuts Shortcuts) *App {
 	return a
 }
 
-// SetShowUngrouped persists the panel's ungrouped preference, then updates
-// the in-memory value. Turning it off while the panel filters ungrouped
-// resets that filter, which would otherwise hide every row.
+// SetShowUngrouped persists the panel's ungrouped preference and updates state.
 func (a *App) SetShowUngrouped(show bool) error {
 	value := "0"
 	if show {
@@ -139,14 +173,12 @@ func (a *App) SetShowUngrouped(show bool) error {
 	if !show && a.overlay.filter.Scope == scopeUngrouped {
 		a.overlay.filter = a.defaultOverlayScope()
 	}
+	a.overlay.cache.valid = false
 	return nil
 }
 
-// SetStartupHotkey records the combination that actually registered and the
-// persisted one shown in settings.
-func (a *App) SetStartupHotkey(registered, saved string) {
-	a.hotkey, a.saved = registered, saved
-}
+// SetStartupHotkey records the registered combination and the saved one.
+func (a *App) SetStartupHotkey(registered, saved string) { a.hotkey, a.saved = registered, saved }
 
 // RegisterHotkey registers spec for toggling the overlay.
 func (a *App) RegisterHotkey(spec string) error {
@@ -154,11 +186,10 @@ func (a *App) RegisterHotkey(spec string) error {
 }
 
 // Attach injects the windows. Both may be nil in tests.
-func (a *App) Attach(panel, manager *mygo.Window) {
-	a.panel, a.manager = panel, manager
-}
+func (a *App) Attach(panel, manager *mygo.Window) { a.panel, a.manager = panel, manager }
 
-// Reload replaces every snapshot from SQLite and prunes stale filters.
+// Reload replaces snapshots from SQLite, rebuilds metadata/counts, and prunes
+// stale filters and selections.
 func (a *App) Reload() error {
 	groups, err := a.store.ListGroups()
 	if err != nil {
@@ -173,14 +204,97 @@ func (a *App) Reload() error {
 		return err
 	}
 	a.groups, a.tags, a.snippets = groups, tags, snippets
+	a.rebuildIndex()
+	a.dataRev++
 	pruneFilter(&a.overlay.filter, groups, tags)
 	pruneFilter(&a.lib.filter, groups, tags)
 	a.pruneSelection()
+	a.syncSelected()
 	return nil
 }
 
-func (a *App) reload() {
-	if err := a.Reload(); err != nil {
+func (a *App) rebuildIndex() {
+	if cap(a.meta) < len(a.snippets) {
+		a.meta = make([]snippetMeta, len(a.snippets))
+	} else {
+		a.meta = a.meta[:len(a.snippets)]
+	}
+	if a.metaByID == nil {
+		a.metaByID = make(map[int64]int, len(a.snippets))
+	} else {
+		clear(a.metaByID)
+	}
+	if a.groupCounts == nil {
+		a.groupCounts = make(map[int64]int, len(a.groups))
+	} else {
+		clear(a.groupCounts)
+	}
+	if a.tagCounts == nil {
+		a.tagCounts = make(map[int64]int, len(a.tags))
+	} else {
+		clear(a.tagCounts)
+	}
+	ungrouped := 0
+	for i, sn := range a.snippets {
+		a.meta[i] = buildSnippetMeta(sn)
+		a.metaByID[sn.ID] = i
+		if sn.GroupID == nil {
+			ungrouped++
+		} else {
+			a.groupCounts[*sn.GroupID]++
+		}
+		for _, tag := range sn.Tags {
+			a.tagCounts[tag.ID]++
+		}
+	}
+	a.ungroupedCount = ungrouped
+}
+
+func (a *App) metaFor(sn store.Snippet) snippetMeta {
+	if i, ok := a.metaByID[sn.ID]; ok && i < len(a.meta) {
+		return a.meta[i]
+	}
+	return buildSnippetMeta(sn)
+}
+
+func (a *App) snippetByID(id int64) (store.Snippet, bool) {
+	if i, ok := a.metaByID[id]; ok && i < len(a.snippets) {
+		return a.snippets[i], true
+	}
+	return store.Snippet{}, false
+}
+
+func (a *App) groupByID(id int64) (store.Group, bool) {
+	if i := slices.IndexFunc(a.groups, func(g store.Group) bool { return g.ID == id }); i >= 0 {
+		return a.groups[i], true
+	}
+	return store.Group{}, false
+}
+
+func (a *App) tagByID(id int64) (store.Tag, bool) {
+	if i := slices.IndexFunc(a.tags, func(t store.Tag) bool { return t.ID == id }); i >= 0 {
+		return a.tags[i], true
+	}
+	return store.Tag{}, false
+}
+
+func (a *App) syncSelected() {
+	if a.lib.selectedID != 0 {
+		if _, ok := a.snippetByID(a.lib.selectedID); ok {
+			return
+		}
+	}
+	if len(a.snippets) > 0 {
+		a.lib.selectedID = a.snippets[0].ID
+	} else {
+		a.lib.selectedID = 0
+	}
+}
+
+func (a *App) reload() { a.report(a.Reload()) }
+
+func (a *App) report(err error) {
+	if err != nil {
 		a.lib.err = err.Error()
 	}
 }
@@ -189,13 +303,9 @@ func (a *App) pruneSelection() {
 	if a.lib.chosen.Len() == 0 {
 		return
 	}
-	exists := make(map[int64]bool, len(a.snippets))
-	for _, snippet := range a.snippets {
-		exists[snippet.ID] = true
-	}
 	var stale []int64
 	for id := range a.lib.chosen.All() {
-		if !exists[id] {
+		if _, ok := a.metaByID[id]; !ok {
 			stale = append(stale, id)
 		}
 	}
@@ -204,28 +314,47 @@ func (a *App) pruneSelection() {
 	}
 }
 
-func (a *App) filteredSnippets(f FilterState) []store.Snippet {
-	return filterSnippets(a.snippets, f)
+func (a *App) cachedFilter(cache *filterCache, f FilterState, allowUngrouped bool) []store.Snippet {
+	if cache.matches(a.dataRev, f, allowUngrouped) {
+		return cache.items
+	}
+	items := filterSnippetsIndexed(a.snippets, a.meta, f, allowUngrouped)
+	cache.store(a.dataRev, f, allowUngrouped, items)
+	return items
 }
 
-// reorderTarget turns dragged rows into the ids to move and the anchor
-// they go before: the first row from to on that is not moving; no such row
-// means the end. ok is false when a row is out of range or none is given.
+func (a *App) firstChosenID() int64 {
+	for id := range a.lib.chosen.All() {
+		return id
+	}
+	return 0
+}
+
+func (a *App) chosenIDs() []int64 {
+	ids := make([]int64, 0, a.lib.chosen.Len())
+	for id := range a.lib.chosen.All() {
+		ids = append(ids, id)
+	}
+	if len(ids) > 1 {
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	}
+	return ids
+}
+
+// reorderTarget turns dragged rows into ids to move and the anchor they go before.
 func reorderTarget(ids []int64, rows []int, to int) (moving []int64, before *int64, ok bool) {
 	if len(rows) == 0 {
 		return nil, nil, false
 	}
 	moving = make([]int64, 0, len(rows))
-	movingIDs := make(map[int64]bool, len(rows))
 	for _, row := range rows {
 		if row < 0 || row >= len(ids) {
 			return nil, nil, false
 		}
 		moving = append(moving, ids[row])
-		movingIDs[ids[row]] = true
 	}
 	for i := max(to, 0); i < len(ids); i++ {
-		if !movingIDs[ids[i]] {
+		if !slices.Contains(moving, ids[i]) {
 			id := ids[i]
 			before = &id
 			break
@@ -234,50 +363,26 @@ func reorderTarget(ids []int64, rows []int, to int) (moving []int64, before *int
 	return moving, before, true
 }
 
-// reorderSnippets moves rows to before the first visible row from to on
-// that is not moving; no such row puts them at the end. Hidden rows keep
-// their relative order around the visible anchor.
 func (a *App) reorderSnippets(items []store.Snippet, rows []int, to int) {
 	ids := make([]int64, len(items))
 	for i := range items {
 		ids[i] = items[i].ID
 	}
-	moving, before, ok := reorderTarget(ids, rows, to)
-	if !ok {
-		return
+	if moving, before, ok := reorderTarget(ids, rows, to); ok {
+		a.report(a.store.ReorderSnippets(moving, before))
+		a.reload()
 	}
-	if err := a.store.ReorderSnippets(moving, before); err != nil {
-		a.lib.err = err.Error()
-		return
-	}
-	a.reload()
 }
 
-// reorderGroups moves dragged sidebar rows in the same way, then refreshes
-// the snapshot so the panel's cycle follows the new order.
 func (a *App) reorderGroups(rows []int, to int) {
 	ids := make([]int64, len(a.groups))
 	for i := range a.groups {
 		ids[i] = a.groups[i].ID
 	}
-	moving, before, ok := reorderTarget(ids, rows, to)
-	if !ok {
-		return
+	if moving, before, ok := reorderTarget(ids, rows, to); ok {
+		a.report(a.store.ReorderGroups(moving, before))
+		a.reload()
 	}
-	if err := a.store.ReorderGroups(moving, before); err != nil {
-		a.lib.err = err.Error()
-		return
-	}
-	a.reload()
-}
-
-func (a *App) groupByID(id int64) (store.Group, bool) {
-	for _, group := range a.groups {
-		if group.ID == id {
-			return group, true
-		}
-	}
-	return store.Group{}, false
 }
 
 // ShowOverlay snapshots the target, reloads, resets the panel and places it
@@ -287,6 +392,29 @@ func (a *App) ShowOverlay() {
 	a.reload()
 	a.resetOverlay()
 	a.overlay.visible = true
+	a.presentOverlay()
+}
+
+// ShowOverlayFill opens the overlay directly in variable fill-in mode for id.
+func (a *App) ShowOverlayFill(id int64) {
+	a.paster.CaptureTarget()
+	a.reload()
+	a.resetOverlay()
+	sn, ok := a.snippetByID(id)
+	if !ok {
+		return
+	}
+	ti := a.metaFor(sn).tmpl
+	if !ti.hasCustom() {
+		a.chooseSnippet(id)
+		return
+	}
+	a.overlay.visible = true
+	a.openFill(sn, ti)
+	a.presentOverlay()
+}
+
+func (a *App) presentOverlay() {
 	if a.panel == nil {
 		return
 	}
@@ -296,12 +424,15 @@ func (a *App) ShowOverlay() {
 	a.panel.SetPosition(work.X+(work.Width-width)/2, work.Y+(work.Height-height)/3)
 	a.panel.Show()
 	a.panel.Focus()
-	a.overlay.search.Focus()
+	if a.overlay.filling == nil {
+		a.overlay.search.Focus()
+	}
 }
 
-// HideOverlay hides the quick panel.
+// HideOverlay hides the quick panel and clears any pending variable form.
 func (a *App) HideOverlay() {
 	a.overlay.visible = false
+	a.overlay.filling = nil
 	if a.panel != nil {
 		a.panel.Hide()
 	}
@@ -316,7 +447,7 @@ func (a *App) ToggleOverlay() {
 	a.ShowOverlay()
 }
 
-// ShowManager opens the manager, optionally straight into a new snippet.
+// ShowManager opens the manager workbench, optionally straight into creation.
 func (a *App) ShowManager(create bool) {
 	a.reload()
 	a.lib.page = pageList
@@ -325,47 +456,84 @@ func (a *App) ShowManager(create bool) {
 	} else {
 		a.editor = nil
 	}
-	if a.manager == nil {
-		return
-	}
-	a.manager.Show()
-	a.manager.Focus()
-}
-
-// ShowSettings switches the manager to the settings subpage.
-func (a *App) ShowSettings() {
-	a.lib.page = pageSettings
-	a.lib.err = ""
-	a.editor = nil
 	if a.manager != nil {
 		a.manager.Show()
 		a.manager.Focus()
 	}
 }
 
-// defaultOverlayScope is the panel's opening scope and its Escape base: the
-// first step of the group cycle, which falls back to all without groups.
+// ShowSettings switches the manager to the settings view.
+func (a *App) ShowSettings() {
+	a.requestDiscardEditor(func() {
+		a.lib.page = pageSettings
+		a.lib.err = ""
+		a.editor = nil
+		if a.manager != nil {
+			a.manager.Show()
+			a.manager.Focus()
+		}
+	})
+}
+
 func (a *App) defaultOverlayScope() FilterState {
 	return groupSteps(a.groups, a.showUngrouped)[0]
 }
 
-func (a *App) resetOverlay() {
-	a.overlay.filter = a.defaultOverlayScope()
+func (a *App) resetOverlayCursor() {
 	a.overlay.chosen = 0
 	a.overlay.list.ScrollTo(0, ui.Start)
 }
 
-// insert hides the panel, then pastes the snippet's latest content in the
-// background so the UI thread is never blocked by focus waits.
-func (a *App) insert(id int64) {
-	snippet, err := a.store.GetSnippetByID(id)
-	if err != nil {
-		a.overlay.visible = false
+func (a *App) resetOverlay() {
+	a.overlay.filter = a.defaultOverlayScope()
+	a.overlay.filling = nil
+	a.resetOverlayCursor()
+}
+
+func (a *App) openFill(sn store.Snippet, ti templateInfo) {
+	a.overlay.filling = &fillState{
+		snippet:      sn,
+		tmpl:         ti,
+		values:       make([]string, len(ti.custom)),
+		handles:      make([]ui.Handle, len(ti.custom)),
+		focusIdx:     0,
+		focusPending: true,
+	}
+}
+
+// chooseSnippet reads from the in-memory index first to avoid a redundant DB
+// round-trip on paste, opening inline fill-in mode when custom variables exist.
+func (a *App) chooseSnippet(id int64) {
+	sn, ok := a.snippetByID(id)
+	var ti templateInfo
+	if ok {
+		ti = a.metaFor(sn).tmpl
+	} else {
+		var err error
+		sn, err = a.store.GetSnippetByID(id)
+		if err != nil {
+			a.overlay.visible = false
+			return
+		}
+		ti = parseTemplate(sn.Content)
+	}
+	if ti.hasCustom() {
+		a.openFill(sn, ti)
 		return
 	}
+	a.pasteAndHide(ti.resolve(sn.Content, nil, time.Now()))
+}
+
+func (a *App) submitFill() {
+	if fs := a.overlay.filling; fs != nil {
+		a.pasteAndHide(fs.tmpl.resolve(fs.snippet.Content, fs.values, time.Now()))
+	}
+}
+
+func (a *App) pasteAndHide(text string) {
 	a.HideOverlay()
 	paste := func() {
-		if err := a.paster.Paste(snippet.Content); err != nil {
+		if err := a.paster.Paste(text); err != nil {
 			mygo.RunOnMain(func() {
 				a.lib.err = err.Error()
 				if a.manager != nil {
@@ -416,13 +584,14 @@ func (a *App) SetHotkey(spec string) error {
 	return nil
 }
 
-func (a *App) saveSnippet(in store.SnippetInput) error {
-	_, err := a.store.SaveSnippet(in)
+func (a *App) saveSnippet(in store.SnippetInput) (store.Snippet, error) {
+	sn, err := a.store.SaveSnippet(in)
 	if err != nil {
-		return err
+		return store.Snippet{}, err
 	}
+	a.lib.selectedID = sn.ID
 	a.reload()
-	return nil
+	return sn, nil
 }
 
 func (a *App) deleteSnippets(ids []int64) error {
@@ -431,17 +600,23 @@ func (a *App) deleteSnippets(ids []int64) error {
 	}
 	for _, id := range ids {
 		a.lib.chosen.Remove(id)
+		if a.lib.selectedID == id {
+			a.lib.selectedID = 0
+		}
+		if a.editor != nil && a.editor.id == id {
+			a.editor = nil
+		}
 	}
 	a.reload()
 	return nil
 }
 
 func (a *App) saveGroup(id int64, name string) error {
-	if _, err := a.store.SaveGroup(id, name); err != nil {
-		return err
+	_, err := a.store.SaveGroup(id, name)
+	if err == nil {
+		a.reload()
 	}
-	a.reload()
-	return nil
+	return err
 }
 
 func (a *App) deleteGroup(id int64) error {
@@ -456,50 +631,39 @@ func (a *App) deleteGroup(id int64) error {
 }
 
 func (a *App) saveTag(id int64, name string) error {
-	if _, err := a.store.SaveTag(id, name); err != nil {
-		return err
+	_, err := a.store.SaveTag(id, name)
+	if err == nil {
+		a.reload()
 	}
-	a.reload()
-	return nil
+	return err
 }
 
 func (a *App) deleteTag(id int64) error {
 	if err := a.store.DeleteTag(id); err != nil {
 		return err
 	}
-	a.lib.filter.TagIDs = removeID(a.lib.filter.TagIDs, id)
-	a.overlay.filter.TagIDs = removeID(a.overlay.filter.TagIDs, id)
+	a.lib.filter.TagIDs = slices.DeleteFunc(a.lib.filter.TagIDs, func(x int64) bool { return x == id })
+	a.overlay.filter.TagIDs = slices.DeleteFunc(a.overlay.filter.TagIDs, func(x int64) bool { return x == id })
 	a.reload()
 	return nil
 }
 
 func (a *App) moveSnippets(ids []int64, groupID *int64) error {
-	if err := a.store.BatchMoveGroup(ids, groupID); err != nil {
-		return err
+	err := a.store.BatchMoveGroup(ids, groupID)
+	if err == nil {
+		a.reload()
 	}
-	a.reload()
-	return nil
+	return err
 }
 
-func (a *App) updateTags(ids []int64, add, remove []int64) error {
-	if err := a.store.BatchUpdateTags(ids, add, remove); err != nil {
-		return err
+func (a *App) updateTags(ids, add, remove []int64) error {
+	err := a.store.BatchUpdateTags(ids, add, remove)
+	if err == nil {
+		a.reload()
 	}
-	a.reload()
-	return nil
+	return err
 }
 
-func removeID(ids []int64, id int64) []int64 {
-	result := ids[:0]
-	for _, existing := range ids {
-		if existing != id {
-			result = append(result, existing)
-		}
-	}
-	return result
-}
-
-// openEditor starts a draft for a snippet, or a new one when snippet is nil.
 func (a *App) openEditor(snippet *store.Snippet) {
 	draft := &editorState{}
 	if snippet != nil {
@@ -510,16 +674,7 @@ func (a *App) openEditor(snippet *store.Snippet) {
 		for _, tag := range snippet.Tags {
 			draft.tagIDs = append(draft.tagIDs, tag.ID)
 		}
+		a.lib.selectedID = snippet.ID
 	}
 	a.editor = draft
-}
-
-// chosenIDs returns the current multi-selection in a stable order.
-func (a *App) chosenIDs() []int64 {
-	ids := make([]int64, 0, a.lib.chosen.Len())
-	for id := range a.lib.chosen.All() {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return ids
 }
