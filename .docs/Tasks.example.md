@@ -1,4 +1,4 @@
-> **参考示例**：以下内容为 Tasks.md 的填写范例，实际使用时请替换为真实项目信息。
+> **参考示例**：以下内容为 `active/<branch-key>/Tasks.md`（非 Git 或存量任务为 `Tasks.md`）的填写范例，实际使用时请替换为真实项目信息。
 >
 > ---
 >
@@ -14,7 +14,10 @@
 
 # Tasks：用户认证模块
 
-**关联 Plan**：`Plan.md` —— 用户认证模块 v1.0  
+**关联 Plan**：`active/<branch-key>/Plan.md` —— 用户认证模块 v1.0  
+**Branch**：`feat/user-auth`  
+**Worktree**：无（并行开发时填 `../.worktrees/<repo>/<branch-key>`）  
+**CI Mode**：`github-actions`（无 CI 或离线填 `local-only`）  
 **总计 Task**：13 个  
 **本次任务登记的 `temp/` 临时产物**：无（涉及静态原型或一次性调试脚本时在此登记相对路径，维护阶段按此清单核销）
 

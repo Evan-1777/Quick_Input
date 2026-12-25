@@ -1,8 +1,11 @@
 # Persistent：<任务名称>
 
-> 建立任务时复制为 `Persistent.md`。用实际内容替换占位符，无关项可省略。当前进度和本轮计划随工作更新，历史只保留影响后续判断的结论。
+> 建立任务时按当前分支键复制为 `active/<branch-key>/Persistent.md`（离线 `.docs/active/<branch-key>/Persistent.md`，非 Git 回退根目录 `Persistent.md`）。用实际内容替换占位符，无关项可省略。当前进度和本轮计划随工作更新，历史只保留影响后续判断的结论。
 
 - **状态**：RUNNING（可选 RUNNING / BLOCKED / PENDING_APPROVAL / TIMEOUT / DONE）
+- **Branch**：`<type>/<slug>`（无分支时填无）
+- **Worktree**：`<同级工作树路径，主目录开发时填无>`
+- **CI Mode**：`github-actions` | `local-only`
 - **开始时间**：<日期、时间和时区>
 - **最近更新**：<日期、时间和时区>
 - **用户时长与截止时间**：<初始预算、追加或调整、当前截止时间>
