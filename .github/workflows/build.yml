@@ -58,6 +58,7 @@ jobs:
           GOARCH: amd64
         run: |
           set -euo pipefail
+          go mod download github.com/egoist/mygo
           MYGO_DIR="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)"
           PATCH_ROOT="$(mktemp -d)"
           trap 'rm -rf "$PATCH_ROOT"' EXIT
@@ -91,15 +92,22 @@ jobs:
       - name: Apply temporary MyGo UIA reentry patch
         shell: pwsh
         run: |
-          $mygoDir = go list -m -f '{{.Dir}}' github.com/egoist/mygo
+          $ErrorActionPreference = "Stop"
+          go mod download github.com/egoist/mygo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mygoDir = (go list -m -f '{{.Dir}}' github.com/egoist/mygo).Trim()
+          if (-not $mygoDir) { throw "无法定位 github.com/egoist/mygo 模块目录" }
           $patchDir = Join-Path $env:RUNNER_TEMP "mygo-patched"
           if (Test-Path $patchDir) { Remove-Item -Recurse -Force $patchDir }
           Copy-Item -Recurse -Force $mygoDir $patchDir
           Get-ChildItem -Path $patchDir -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
           $patchFile = (Resolve-Path "patches/mygo-uia-reentry.patch").Path
           git -C $patchDir apply --check $patchFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C $patchDir apply $patchFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go mod edit -replace="github.com/egoist/mygo=$patchDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows platform tests
         run: go test -count=1 ./internal/platform/...
