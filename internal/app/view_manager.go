@@ -498,9 +498,11 @@ func (a *App) libraryPane() {
 		selectRows()
 	}, slices.Equal)
 
+	// MyGo keeps the keyboard anchor separate from the set of selected rows.
+	cursor := ui.NewSignal(a.lib.selectedID.Peek())
 	ui.Column().Style(styleFill, styleEnclosedCard).Children(func() {
 		a.libraryToolbar(items)
-		a.librarySearch(items)
+		a.librarySearch(items, cursor)
 
 		ui.Show(func() bool { return len(a.lib.tagIDs.Get()) > 0 }, func() {
 			a.activeTagStrip()
@@ -511,7 +513,7 @@ func (a *App) libraryPane() {
 					a.libraryRow(sn)
 				}).RowLabel(func(sn store.Snippet) string { return sn.Title }).
 					RowStyle(s.Of(s.Background(s.Transparent), s.Padding(0))).
-					SelectMany(a.lib.chosen).
+					Select(cursor).SelectMany(a.lib.chosen).
 					ToggleAt(func(store.Snippet, ui.Point) bool { return a.lib.selecting.Peek() }).
 					Reorder(func(rows []int, to int) { a.reorderSnippets(items.Peek(), rows, to) }).
 					OnActivate(func(sn store.Snippet) {
@@ -566,10 +568,9 @@ func (a *App) libraryToolbar(items ui.Reader[[]store.Snippet]) {
 			})
 		})
 	})
-
 }
 
-func (a *App) librarySearch(items ui.Reader[[]store.Snippet]) {
+func (a *App) librarySearch(items ui.Reader[[]store.Snippet], cursor *ui.Signal[int64]) {
 	ui.Row().Style(
 		s.Height(28), s.MaxWidth(280), s.Margin(0, 12, 4, 12), s.Padding(0, 8, 0, 12), s.Gap(8), styleRowCenter,
 		s.Background(mono.Subtle), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Radius(radiusCtrl),
@@ -584,9 +585,11 @@ func (a *App) librarySearch(items ui.Reader[[]store.Snippet]) {
 					return true
 				}
 				if k.Key == ui.KeyDown && len(items.Peek()) > 0 && !a.loadFailed.Peek() {
+					cursor.Set(items.Peek()[0].ID)
 					if !a.lib.selecting.Peek() {
-						a.lib.chosen.Replace(items.Peek()[0].ID)
+						a.lib.chosen.Replace(cursor.Peek())
 					}
+					a.lib.listEl.ScrollTo(0, s.Start)
 					a.lib.listEl.Focus()
 					return true
 				}
@@ -606,7 +609,6 @@ func (a *App) librarySearch(items ui.Reader[[]store.Snippet]) {
 			}).Style(s.Width(24), s.Height(24))
 		})
 	})
-
 }
 
 func (a *App) activeTagStrip() {
