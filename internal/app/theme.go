@@ -1,6 +1,8 @@
 package app
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -82,12 +84,29 @@ var mono = monoPalette{
 
 // Reusable style bundles for layout symmetry and zero per-element overhead.
 var (
+	// Animate press geometry only. Palette changes must reach text and surfaces in the same frame.
+	pressMotion = ui.Animate(&ui.Transition{
+		Pose:      true,
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.CubicBezier(.2, 0, 0, 1)},
+	})
+	controlStates = s.Of(
+		s.Hover(s.Background(mono.Hover)), s.Pressed(s.Background(mono.Active), s.Scale(.98)), pressMotion,
+		s.Disabled(s.Background(mono.Subtle), s.TextColor(mono.TextMuted), s.BorderColor(s.Transparent)),
+	)
+	fieldStyle = s.Of(
+		s.Padding(0, 12), s.Height(32), s.FontSize(14), s.Radius(radiusCtrl),
+		s.Background(mono.Subtle), s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.Hover(s.BorderColor(mono.BorderDefault)),
+		s.Focused(s.BorderColor(mono.Focus), s.Background(mono.Elevated)),
+	)
+	toolbarStyle       = s.Of(s.Height(48), s.Padding(0, 16), s.Gap(8), s.Align(s.Center))
+	pageTitle          = s.Of(s.FontSize(20), s.FontWeight(s.Semibold), s.LineHeight(1.35), s.TextColor(mono.Text))
+	sectionTitle       = s.Of(s.FontSize(16), s.FontWeight(s.Semibold), s.LineHeight(1.35), s.TextColor(mono.Text))
+	captionStyle       = s.Of(s.FontSize(13), s.TextColor(mono.TextMuted), s.LineHeight(1.5))
+	readingStyle       = s.Of(s.FontSize(14), s.LineHeight(1.65), s.TextColor(mono.Text))
 	styleFill          = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 	styleRowCenter     = s.Of(s.Align(s.Center))
-	styleBorderTop     = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(mono.BorderSubtle))
-	styleBorderBottom  = s.Of(s.BorderWidth(0, 0, 1, 0), s.BorderColor(mono.BorderSubtle))
-	styleEnclosedCard  = s.Of(s.Radius(radiusCard), s.Background(mono.Elevated), s.BorderWidth(1), s.BorderColor(mono.BorderSubtle), s.Overflow(s.Clip))
-	styleSubtleCard    = s.Of(s.Radius(radiusCard), s.Background(mono.Subtle), s.BorderWidth(1), s.BorderColor(mono.BorderSubtle))
+	styleEnclosedCard  = s.Of(s.Radius(radiusCard), s.Background(mono.Elevated), s.Overflow(s.Clip))
 	styleTransparentIn = s.Of(s.Background(s.Transparent), s.BorderWidth(0))
 )
 
@@ -143,7 +162,7 @@ func buildTheme(dark bool) *ui.Theme {
 	t.ScrollbarWidth = 4
 	t.Radius = radiusCtrl
 	t.Spacing = 4
-	t.FontSize = 13.5
+	t.FontSize = 14
 	return t
 }
 

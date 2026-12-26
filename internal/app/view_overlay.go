@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,14 +20,17 @@ func (a *App) OverlayView() {
 		styleFill, s.Background(mono.Elevated), s.Radius(radiusCard),
 		s.BorderWidth(1), s.BorderColor(mono.BorderDefault), s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Show(func() bool { return a.overlay.filling.Get() != nil }, func() {
+		ui.Show(a.dataUnavailable, func() {
+			a.dataState()
+			ui.Shortcut(0, ui.KeyEscape, a.HideOverlay)
+		}, func() {
 			ui.Dynamic(func() {
 				if fs := a.overlay.filling.Get(); fs != nil {
 					a.overlayFillView(fs)
+				} else {
+					a.overlaySearchView()
 				}
 			})
-		}, func() {
-			a.overlaySearchView()
 		})
 	})
 }
@@ -53,20 +58,8 @@ func (a *App) overlaySearchView() {
 		a.resetOverlayCursor()
 	})
 
-	sameSnippets := func(x, y []store.Snippet) bool {
-		if len(x) != len(y) {
-			return false
-		}
-		for i := range x {
-			if x[i].ID != y[i].ID || x[i].Title != y[i].Title || x[i].Content != y[i].Content {
-				return false
-			}
-		}
-		return true
-	}
-	items := ui.NewSignalFunc(a.cachedFilter(&a.overlay.cache, a.overlayFilterPeek(), a.showUngrouped), sameSnippets)
-	ui.WatchFunc(a.overlayItems, func(next, _ []store.Snippet) {
-		items.Set(next)
+	items := ui.NewMemoFunc(a.overlayItems, sameSnippets)
+	ui.WatchFunc(items.Get, func(next, _ []store.Snippet) {
 		maxIdx := max(len(next)-1, 0)
 		if c := a.overlay.chosen.Peek(); c > maxIdx {
 			a.overlay.chosen.Set(maxIdx)
@@ -76,18 +69,7 @@ func (a *App) overlaySearchView() {
 	}, sameSnippets)
 
 	a.overlaySearchBar(items)
-	ui.Show(func() bool {
-		_ = a.dataVer.Get()
-		return len(a.groups) > 0 || a.showUngroupedSig.Get()
-	}, func() {
-		a.overlayScopeBar()
-	})
-	ui.Show(func() bool {
-		_ = a.dataVer.Get()
-		return len(a.tags) > 0
-	}, func() {
-		a.overlayTagBar()
-	})
+	a.overlayFilters()
 
 	ui.Box().Style(s.Grow(1), s.Overflow(s.Clip)).Children(func() {
 		ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
@@ -101,17 +83,15 @@ func (a *App) overlaySearchView() {
 		})
 	})
 
-	a.overlayFooter(func() int { return len(items.Get()) })
 }
 
-func (a *App) overlaySearchBar(items *ui.Signal[[]store.Snippet]) {
+func (a *App) overlaySearchBar(items ui.Reader[[]store.Snippet]) {
 	ui.Row().Style(
-		s.Height(48), s.Padding(0, 14), s.Gap(10), styleRowCenter,
-		s.Background(mono.Elevated), styleBorderBottom,
+		s.Height(56), s.Padding(0, 20), s.Gap(12), styleRowCenter,
 	).Children(func() {
-		ui.Icon(iconSearch).Style(s.FontSize(16), s.TextColor(mono.TextMuted))
+		ui.Icon(iconSearch).Style(s.FontSize(20), s.TextColor(mono.TextMuted))
 		ui.TextInput(a.overlay.keyword).
-			Placeholder("搜索标题或内容").
+			Placeholder("搜索预设").
 			OnTextKey(func(k ui.TextKey) bool {
 				list := items.Peek()
 				switch {
@@ -138,9 +118,10 @@ func (a *App) overlaySearchBar(items *ui.Signal[[]store.Snippet]) {
 			}).
 			OnChange(func() { a.resetOverlayCursor() }).
 			OnSubmit(func() { a.chooseCurrent(items.Peek()) }).
-			Style(s.Grow(1), s.FontSize(14), styleTransparentIn).
+			Style(s.Grow(1), s.Height(44), s.Padding(0), s.FontSize(16), styleTransparentIn).
 			AutoFocus().
 			Ref(&a.overlay.search)
+		countText(func() int { return len(items.Get()) })
 		ui.Show(func() bool { return a.overlay.keyword.Get() != "" }, func() {
 			iconButton(iconClose, "清除搜索", func() {
 				a.overlay.keyword.Set("")
@@ -171,162 +152,124 @@ func (a *App) overlaySearchBar(items *ui.Signal[[]store.Snippet]) {
 	})
 }
 
-// overlayScopeBar matches the ui-design-mono CapsuleTabs proportions:
-// 28px outer rail (8px radius, 2px padding) with 24px thumb (6px radius, 1px outline).
-func (a *App) overlayScopeBar() {
-	ui.Row().Style(
-		s.Height(38), s.Padding(0, 12), styleRowCenter,
-		s.Background(mono.Subtle), styleBorderBottom,
-	).Children(func() {
-		ui.ScrollView().Style(s.Grow(1), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
-			ui.Row().Style(
-				s.Height(28), s.Padding(2), s.Gap(2), s.Radius(radiusCtrl),
-				s.Background(mono.SwitcherTrack), styleRowCenter,
-			).Children(func() {
-				ui.For(func() []store.Group {
-					_ = a.dataVer.Get()
-					return a.groups
-				}, func(g store.Group) int64 { return g.ID }, func(g store.Group) {
-					gid := g.ID
-					a.overlayScopeTab(g.Name, scopeGroup, &gid)
-				})
-				a.overlayScopeTab("全部", scopeAll, nil)
-				ui.Show(a.showUngroupedSig, func() {
-					a.overlayScopeTab("未分组", scopeUngrouped, nil)
-				})
-			})
+func (a *App) overlayFilters() {
+	size := ui.Current().Size()
+	ui.Dynamic(func() {
+		_ = a.dataVer.Get()
+		steps := groupSteps(a.groups, a.showUngroupedSig.Get())
+		if len(steps) == 1 && len(a.tags) == 0 {
+			return
+		}
+		labels := make([]string, 0, len(steps))
+		longest := 2
+		for _, g := range a.groups {
+			labels = append(labels, g.Name)
+			longest = max(longest, utf8.RuneCountInString(g.Name))
+		}
+		labels = append(labels, "全部")
+		if a.showUngroupedSig.Get() {
+			labels = append(labels, "未分组")
+			longest = max(longest, 3)
+		}
+		width := float32(longest*14 + 20)
+		available := size.Get().Width - 32
+		ui.Row().Style(s.Height(44), s.Padding(0, 16), s.Gap(12), styleRowCenter).Children(func() {
+			if len(steps) > 1 {
+				allowance := available
+				if len(a.tags) > 0 {
+					allowance -= 112
+				}
+				available -= a.scopePicker(steps, labels, width, allowance) + 12
+				ui.Spacer()
+			}
+			if len(a.tags) > 0 {
+				a.tagPicker(available)
+			}
 		})
 	})
 }
 
-func (a *App) overlayScopeTab(label, scope string, id *int64) {
-	active := func() bool {
-		return sameScope(a.overlayFilterRead(), FilterState{Scope: scope, GroupID: id})
+func (a *App) scopePicker(steps []FilterState, labels []string, width, room float32) float32 {
+	index := func() int {
+		f := a.overlayFilterRead()
+		return max(0, slices.IndexFunc(steps, func(step FilterState) bool { return sameScope(f, step) }))
 	}
-	ui.Button("").Label(label).Style(
-		s.Height(24), s.Padding(0, 10), s.Radius(radiusThumb), styleRowCenter,
-		s.Dynamic(func() s.Attr {
-			if active() {
-				return s.Of(s.Background(mono.SwitcherThumb), s.BorderWidth(1), s.BorderColor(mono.SwitcherOutline))
-			}
-			return s.Of(s.Background(s.Transparent), s.BorderWidth(0))
-		}),
-		s.Hover(s.Background(mono.Hover)),
-	).OnClick(func() {
-		a.overlay.scope.Set(scope)
-		if scope == scopeGroup && id != nil {
-			gid := *id
-			a.overlay.groupID.Set(&gid)
-		} else {
-			a.overlay.groupID.Set(nil)
-		}
+	choose := func(i int) {
+		a.overlay.scope.Set(steps[i].Scope)
+		a.overlay.groupID.Set(cloneInt64Ptr(steps[i].GroupID))
 		a.resetOverlayCursor()
 		a.overlay.search.Focus()
-	}).Children(func() {
-		ui.Text(label).Style(
-			s.FontSize(12.5), s.SingleLine(true),
-			s.Dynamic(func() s.Attr {
-				if active() {
-					return s.TextColor(mono.Text)
-				}
-				return s.TextColor(mono.TextMuted)
-			}),
-		)
+	}
+	total := float32(len(steps))*width + 4
+	if len(steps) <= 5 && total <= room {
+		selected := ui.NewSignal(0)
+		ui.Watch(index, func(i, _ int) { selected.Set(i) })
+		ui.Watch(selected.Get, func(i, _ int) {
+			f := a.overlayFilterPeek()
+			if !sameScope(steps[i], f) {
+				choose(i)
+			}
+		})
+		ui.Row().KeepFocus().Children(func() {
+			segments(selected, "分组", width, labels...)
+		})
+		return total
+	}
+	filterMenu(iconFolder, "分组", func() string { return labels[index()] }, func(m *ui.Menu) {
+		for i, label := range labels {
+			m.Item(label).Checked(sameScope(steps[i], a.overlayFilterPeek())).OnClick(func() { choose(i) })
+		}
 	})
+	return 176
 }
 
-func (a *App) overlayTagBar() {
-	ui.Row().Style(
-		s.Height(32), s.Padding(0, 12), s.Gap(6), styleRowCenter,
-		s.Background(mono.Elevated), styleBorderBottom,
-	).Children(func() {
-		ui.ScrollView().Style(s.Grow(1), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
-			ui.Row().Style(s.Gap(6), styleRowCenter).Children(func() {
-				ui.For(func() []store.Tag {
-					_ = a.dataVer.Get()
-					return a.tags
-				}, func(t store.Tag) int64 { return t.ID }, func(tag store.Tag) {
-					tagPillToggle(
-						func() bool { return slices.Contains(a.overlay.tagIDs.Get(), tag.ID) },
-						tag.Name, 22, 9, 11.5, mono.BorderSubtle,
-						func() {
-							a.overlay.tagIDs.Set(toggleID(slices.Clone(a.overlay.tagIDs.Peek()), tag.ID))
-							a.resetOverlayCursor()
-							a.overlay.search.Focus()
-						},
-					)
-				})
-			})
+func (a *App) tagPicker(room float32) {
+	toggle := func(id int64) {
+		a.overlay.tagIDs.Set(toggleID(slices.Clone(a.overlay.tagIDs.Peek()), id))
+		a.resetOverlayCursor()
+		a.overlay.search.Focus()
+	}
+	needed := 0
+	for _, tag := range a.tags {
+		needed += utf8.RuneCountInString(tag.Name)*14 + 28
+	}
+	if len(a.tags) > 3 || float32(needed) > room {
+		filterMenu(iconTag, "标签", func() string {
+			if n := len(a.overlay.tagIDs.Get()); n > 0 {
+				return fmt.Sprintf("标签 %d", n)
+			}
+			return "标签"
+		}, func(m *ui.Menu) {
+			for _, tag := range a.tags {
+				m.Item(tag.Name).Checked(slices.Contains(a.overlay.tagIDs.Peek(), tag.ID)).
+					OnClick(func() { toggle(tag.ID) })
+			}
 		})
+		return
+	}
+	ui.Row().Style(s.Gap(8), styleRowCenter).Children(func() {
+		for _, tag := range a.tags {
+			tagPillToggle(func() bool { return slices.Contains(a.overlay.tagIDs.Get(), tag.ID) },
+				tag.Name, 28, 8, 13, s.Transparent, func() { toggle(tag.ID) }).Style(s.MinWidth(44), s.HitSlop(8, 0))
+		}
 	})
 }
 
 func (a *App) overlayRow(sn store.Snippet, r ui.ListRow) {
 	m := a.metaFor(sn)
 	chosen := func() bool { return a.overlay.chosen.Get() == r.Index() }
-	ui.Row().Style(
-		s.Height(52), s.Padding(0, 12), s.Gap(10), s.Radius(radiusCtrl), styleRowCenter,
-		s.Dynamic(func() s.Attr {
-			if chosen() {
-				return s.Background(mono.AccentSoft)
-			}
-			return s.Background(s.Transparent)
-		}),
-		s.Hover(s.Background(mono.Hover)),
-	).OnHover(func(in bool) {
+	a.resultRow(sn, chosen, func() {
+		if m.metaText != "" {
+			ui.Text(m.metaText).Style(captionStyle, s.MaxWidth(184), s.SingleLine(true))
+		}
+		ui.Show(chosen, func() {
+			ui.Icon(iconReturn).Style(s.FontSize(16), s.TextColor(mono.AccentText))
+		})
+	}).OnHover(func(in bool) {
 		if in && a.overlay.chosen.Peek() != r.Index() {
 			a.overlay.chosen.Set(r.Index())
 		}
-	}).OnClick(func() {
-		a.chooseSnippet(sn.ID)
-	}).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Justify(s.Center), s.Gap(3)).Children(func() {
-			ui.Row().Style(s.Gap(6), styleRowCenter).Children(func() {
-				ui.Text(sn.Title).Style(
-					s.FontSize(13.5), s.TextColor(mono.Text), s.SingleLine(true),
-					s.Dynamic(func() s.Attr {
-						if chosen() {
-							return s.FontWeight(s.Bold)
-						}
-						return s.FontWeight(s.Regular)
-					}),
-				)
-				if m.badgeLabel != "" {
-					varBadgeReactive(m.badgeLabel, chosen)
-				}
-			})
-			ui.Text(m.preview).Style(s.FontSize(12), s.TextColor(mono.TextSecondary), s.SingleLine(true))
-		})
-		ui.Row().Style(s.Gap(8), styleRowCenter, s.NoShrink(true)).Children(func() {
-			if m.metaText != "" {
-				ui.Text(m.metaText).Style(s.FontSize(11.5), s.TextColor(mono.TextMuted), s.SingleLine(true))
-			}
-			ui.Show(chosen, func() {
-				ui.Icon(iconReturn).Style(s.FontSize(13), s.TextColor(mono.AccentText))
-			})
-		})
-	})
-}
-
-func (a *App) overlayFooter(count func() int) {
-	ui.Row().Style(
-		s.Height(34), s.Padding(0, 12), s.Gap(12), styleRowCenter,
-		s.Background(mono.Panel), styleBorderTop,
-	).Children(func() {
-		kbdHint("[ ]", "切换分组")
-		kbdHint("↑↓", "选择")
-		kbdHint("↵", "粘贴")
-		kbdHint("Esc", "返回")
-		ui.Spacer()
-		countText(count)
-	})
-}
-
-func kbdHint(key, label string) {
-	ui.Row().Style(s.Gap(4), styleRowCenter).Children(func() {
-		kbdChip(key)
-		ui.Text(label).Style(s.FontSize(11), s.TextColor(mono.TextMuted), s.SingleLine(true))
-	})
+	}).OnClick(func() { a.chooseSnippet(sn.ID) })
 }
 
 func (a *App) overlayEmpty() {
@@ -379,34 +322,33 @@ func (a *App) chooseCurrent(items []store.Snippet) {
 
 func (a *App) overlayFillView(fs *fillState) {
 	ui.Row().Style(
-		s.Height(44), s.Padding(0, 12), s.Gap(8), styleRowCenter,
-		s.Background(mono.Panel), styleBorderBottom,
+		toolbarStyle, s.Height(52), s.Gap(16),
 	).Children(func() {
 		iconButton(iconChevronLeft, "返回列表", func() {
 			a.overlay.filling.Set(nil)
 			a.overlay.search.Focus()
 		})
 		ui.Text(fs.snippet.Title).Style(
-			s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(mono.Text),
+			sectionTitle,
 			s.SingleLine(true), s.Grow(1),
 		)
 		infoTip("变量填写说明", varFillTooltipLines())
 	})
 
-	ui.ScrollView().Style(s.Grow(1), s.Padding(12, 16), s.Gap(12)).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.Padding(8, 20), s.Gap(16)).Children(func() {
 		for i, name := range fs.tmpl.custom {
 			i, name := i, name
 			valSig := fs.values[i]
 			empty := func() bool { return valSig.Get() == "" }
 			ui.Column().Style(s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Gap(8), styleRowCenter).Children(func() {
-					ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(mono.Text), s.SingleLine(true))
+					ui.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(mono.Text), s.SingleLine(true))
 					ui.Show(empty, func() {
-						ui.Text("留空").Style(s.FontSize(11), s.TextColor(mono.Warning), s.SingleLine(true))
+						ui.Text("留空").Style(s.FontSize(13), s.TextColor(mono.TextMuted), s.SingleLine(true))
 					})
 				})
 				ti := ui.TextInput(valSig).
-					Placeholder("输入" + name).
+					Placeholder("输入"+name).
 					OnTextKey(func(k ui.TextKey) bool {
 						switch {
 						case k.Key == ui.KeyEscape:
@@ -435,39 +377,27 @@ func (a *App) overlayFillView(fs *fillState) {
 							a.submitFill()
 						}
 					}).
-					Style(
-						s.Height(32), s.FontSize(13.5), s.Radius(radiusCtrl),
-						s.Background(mono.Elevated), s.BorderWidth(1),
-						s.Dynamic(func() s.Attr {
-							if empty() {
-								return s.BorderColor(mono.WarningBorder)
-							}
-							return s.BorderColor(mono.BorderDefault)
-						}),
-					).Ref(&fs.inputs[i])
+					Style(fieldStyle, s.Height(36), s.HitSlop(4, 0)).Ref(&fs.inputs[i])
 				if i == 0 {
 					ti.AutoFocus()
 				}
 			})
 		}
 
-		ui.Column().Style(s.Gap(6), s.Padding(12, 14), styleSubtleCard).Children(func() {
-			ui.Text("实时预览").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(mono.TextMuted), s.SingleLine(true))
+		ui.Column().Style(s.Gap(8), s.Padding(8, 0)).Children(func() {
+			ui.Text("实时预览").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(mono.Text))
 			ui.Text(func() string {
 				return fs.tmpl.resolvePreview(fs.snippet.Content, fs.readValues(), time.Now())
-			}).Style(s.FontSize(13), s.TextColor(mono.TextSecondary))
+			}).Style(readingStyle)
 		})
 	})
 
 	ui.Row().Style(
-		s.Height(44), s.Padding(0, 12), s.Gap(10), styleRowCenter,
-		s.Background(mono.Panel), styleBorderTop,
+		s.Height(56), s.Padding(0, 20), s.Gap(12), styleRowCenter,
 	).Children(func() {
-		kbdHint("Tab", "切换")
-		kbdHint("Esc", "返回")
 		ui.Spacer()
 		kbdChip("Ctrl+↵")
-		primaryButton(iconReturn, "粘贴", a.submitFill)
+		primaryButton(iconReturn, "粘贴", a.submitFill).Style(s.HitSlop(6, 0))
 	})
 
 	ui.Shortcut(0, ui.KeyEscape, func() {
