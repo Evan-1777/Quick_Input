@@ -71,7 +71,7 @@ func main() {
 			Title:           "Quick Input",
 			Width:           1040,
 			Height:          660,
-			MinWidth:        820,
+			MinWidth:        480,
 			MinHeight:       500,
 			Hidden:          true,
 			StateKey:        "manager",

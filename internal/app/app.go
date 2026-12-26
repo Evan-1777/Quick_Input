@@ -100,13 +100,16 @@ type libraryState struct {
 	tagIDs  *ui.Signal[[]int64]
 	cache   filterCache
 
-	chosen *ui.Set[int64]
-	listEl *ui.ListElement[store.Snippet, int64]
-	page   *ui.Signal[page]
+	selecting *ui.Signal[bool]
+	chosen    *ui.Set[int64]
+	listEl    *ui.ListElement[store.Snippet, int64]
+	page      *ui.Signal[page]
 
 	splitNav      *ui.Signal[float32]
-	splitList     *ui.Signal[float32]
+	detailPercent *ui.Signal[float32]
 	sidebarHidden *ui.Signal[bool]
+	navOpen       *ui.Signal[bool] // temporary navigation when three columns do not fit
+	detailOpen    *ui.Signal[bool] // drill-down on compact windows
 
 	selectedID *ui.Signal[int64]
 	copiedID   *ui.Signal[int64]
@@ -154,9 +157,10 @@ func (e *editorState) template(content string) templateInfo {
 
 // App owns the store, the platform paster and both window views.
 type App struct {
-	store     *store.Store
-	paster    platform.Paster
-	shortcuts Shortcuts
+	loadFailed *ui.Signal[bool]
+	store      *store.Store
+	paster     platform.Paster
+	shortcuts  Shortcuts
 
 	panel   *mygo.Window
 	manager *mygo.Window
@@ -193,6 +197,7 @@ func New(st *store.Store, paster platform.Paster, shortcuts Shortcuts) *App {
 		showUngrouped = true
 	}
 	return &App{
+		loadFailed:       ui.NewSignal(false),
 		store:            st,
 		paster:           paster,
 		shortcuts:        shortcuts,
@@ -214,11 +219,14 @@ func New(st *store.Store, paster platform.Paster, shortcuts Shortcuts) *App {
 			scope:         ui.NewSignal(scopeAll),
 			groupID:       ui.NewSignalFunc[*int64](nil, equalInt64Ptr),
 			tagIDs:        ui.NewSignalFunc([]int64(nil), slices.Equal),
+			selecting:     ui.NewSignal(false),
 			chosen:        ui.NewSet[int64](),
 			page:          ui.NewSignal(pageList),
-			splitNav:      ui.NewSignal(float32(196)),
-			splitList:     ui.NewSignal(float32(286)),
+			splitNav:      ui.NewSignal(float32(224)),
+			detailPercent: ui.NewSignal(float32(61)),
 			sidebarHidden: ui.NewSignal(false),
+			navOpen:       ui.NewSignal(false),
+			detailOpen:    ui.NewSignal(false),
 			selectedID:    ui.NewSignal(int64(0)),
 			copiedID:      ui.NewSignal(int64(0)),
 			err:           ui.NewSignal(""),
@@ -318,7 +326,8 @@ func (a *App) Attach(panel, manager *mygo.Window) { a.panel, a.manager = panel, 
 
 // Reload replaces snapshots from SQLite, rebuilds metadata/counts, and prunes
 // stale filters and selections.
-func (a *App) Reload() error {
+func (a *App) Reload() (err error) {
+	defer func() { a.loadFailed.Set(err != nil) }()
 	groups, err := a.store.ListGroups()
 	if err != nil {
 		return err
@@ -340,7 +349,6 @@ func (a *App) Reload() error {
 	lb := a.libFilterPeek()
 	pruneFilter(&lb, groups, tags)
 	a.setLibFilter(lb)
-	a.pruneSelection()
 	a.syncSelected()
 	a.dataVer.Set(a.dataRev)
 	return nil
@@ -412,34 +420,15 @@ func (a *App) tagByID(id int64) (store.Tag, bool) {
 }
 
 func (a *App) syncSelected() {
-	if id := a.lib.selectedID.Peek(); id != 0 {
-		if _, ok := a.snippetByID(id); ok {
-			return
-		}
-	}
-	if len(a.snippets) > 0 {
-		a.lib.selectedID.Set(a.snippets[0].ID)
-	} else {
-		a.lib.selectedID.Set(0)
-	}
+	items := a.cachedFilter(&a.lib.cache, a.libFilterPeek(), true)
+	a.reconcileSelection(items)
 }
 
-func (a *App) reload() { a.report(a.Reload()) }
+func (a *App) reload() { _ = a.Reload() }
 
 func (a *App) report(err error) {
 	if err != nil {
 		a.lib.err.Set(err.Error())
-	}
-}
-
-func (a *App) pruneSelection() {
-	if a.lib.chosen.PeekLen() == 0 {
-		return
-	}
-	for _, id := range a.lib.chosen.PeekKeys() {
-		if _, ok := a.metaByID[id]; !ok {
-			a.lib.chosen.Delete(id)
-		}
 	}
 }
 
@@ -450,14 +439,6 @@ func (a *App) cachedFilter(cache *filterCache, f FilterState, allowUngrouped boo
 	items := filterSnippetsIndexed(a.snippets, a.meta, f, allowUngrouped)
 	cache.store(a.dataRev, f, allowUngrouped, items)
 	return items
-}
-
-func (a *App) firstChosenID() int64 {
-	keys := a.lib.chosen.PeekKeys()
-	if len(keys) > 0 {
-		return keys[0]
-	}
-	return 0
 }
 
 func (a *App) chosenIDs() []int64 {
@@ -579,9 +560,7 @@ func (a *App) ShowManager(create bool) {
 	a.reload()
 	a.lib.page.Set(pageList)
 	if create {
-		a.openEditor(nil)
-	} else {
-		a.editor.Set(nil)
+		a.requestDiscardEditor(func() { a.openEditor(nil) })
 	}
 	if a.manager != nil {
 		a.manager.Show()
@@ -592,6 +571,8 @@ func (a *App) ShowManager(create bool) {
 // ShowSettings switches the manager to the settings view.
 func (a *App) ShowSettings() {
 	a.requestDiscardEditor(func() {
+		a.lib.navOpen.Set(false)
+		a.lib.selecting.Set(false)
 		a.lib.page.Set(pageSettings)
 		a.lib.err.Set("")
 		a.editor.Set(nil)
@@ -724,6 +705,7 @@ func (a *App) saveSnippet(in store.SnippetInput) (store.Snippet, error) {
 		return store.Snippet{}, err
 	}
 	a.lib.selectedID.Set(sn.ID)
+	a.lib.chosen.Replace(sn.ID)
 	a.reload()
 	return sn, nil
 }
@@ -820,6 +802,13 @@ func (a *App) openEditor(snippet *store.Snippet) {
 		}
 		draft.tagIDs.Set(tags)
 		a.lib.selectedID.Set(snippet.ID)
+		a.lib.chosen.Replace(snippet.ID)
+	} else {
+		a.lib.chosen.Clear()
+		draft.groupID.Set(cloneInt64Ptr(a.lib.groupID.Peek()))
+		draft.tagIDs.Set(slices.Clone(a.lib.tagIDs.Peek()))
 	}
+	a.lib.navOpen.Set(false)
+	a.lib.selecting.Set(false)
 	a.editor.Set(draft)
 }
